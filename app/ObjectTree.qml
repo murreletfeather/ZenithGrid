@@ -36,36 +36,6 @@ Pane {
         }
     }
 
-    // 语义路径不依赖刷新时生成的临时节点 ID，折叠父节点不会丢失子节点展开偏好。
-    property var expandedKeys: ({})
-    // 保存当前可见节点，保留折叠父节点下不可见子节点的展开偏好。
-    function saveExpansion() {
-        for (let row = 0; row < treeView.rows; ++row) {
-            const key = treeModel.data(treeView.index(row, 0), TreeModel.StableKeyRole)
-            if (treeView.isExpanded(row))
-                expandedKeys[key] = true
-            else
-                delete expandedKeys[key]
-        }
-    }
-    // 按模型层级恢复，避免依赖展开过程中异步更新的视图行数。
-    function restoreExpansion(parentIndex) {
-        const count = parentIndex === undefined ? treeModel.rowCount() : treeModel.rowCount(parentIndex)
-        for (let row = 0; row < count; ++row) {
-            const idx = parentIndex === undefined ? treeModel.index(row, 0) : treeModel.index(row, 0, parentIndex)
-            if (expandedKeys[treeModel.data(idx, TreeModel.StableKeyRole)] && treeModel.rowCount(idx) > 0) {
-                treeView.expandToIndex(treeModel.index(0, 0, idx))
-                restoreExpansion(idx)
-            }
-        }
-    }
-
-    Connections {
-        target: treeModel
-        function onModelAboutToBeReset() { objectTree.saveExpansion() }
-        function onModelReset() { Qt.callLater(objectTree.restoreExpansion) }
-    }
-
     // 选择 Model 时默认关联其第一个 Component，二者共同组成当前操作目标。
     function firstComponentId(modelId) {
         let components = QModelManager.query.getComponentsSummary(modelId)
@@ -77,44 +47,43 @@ Pane {
     readonly property int _nodeTypeMesh: 2
     readonly property int _nodeTypeGeometry: 3
 
-    Timer {
-        id: refreshTimer
-        interval: 100
-        repeat: false
-        onTriggered: {
-            treeModel.refresh()
-            // 选中项仍然有效时保留，不重置为 -1
-            let compId = App.selection.activeComponentId
-            let modelId = App.selection.activeModelId
-            if (compId >= 0 && !QModelManager.query.hasComponent(compId))
-                compId = -1
-            if (compId >= 0) {
-                // 组件有效时以组件为准同步所属模型
-                modelId = QModelManager.query.findModelIdByComponent(compId)
-            } else if (modelId >= 0 && !QModelManager.query.hasModel(modelId)) {
-                modelId = -1
-            }
-            App.selection.activeComponentId = compId
-            App.selection.activeModelId = modelId
-        }
+    // 树内容底部在视口中的位置，用于空白右键区跟随滚动。
+    readonly property real _blankTop:
+        Math.max(0, Math.min(treeView.height, treeView.contentHeight - treeView.contentY))
+
+    // 全部展开/折叠当前节点及其整个子树，逐级递归到底。
+    function expandSubtree(row) {
+        treeView.expandRecursively(row, -1)
+        treeView.forceLayout()
+    }
+
+    function collapseSubtree(row) {
+        treeView.collapseRecursively(row)
+        treeView.forceLayout()
     }
 
     Connections {
         target: QModelManager.observer
-        function onModelAdded(modelId)   { refreshTimer.restart() }
-        function onModelChanged(modelId) {
-            for (const component of QModelManager.query.getComponentsSummary(modelId))
-                treeModel.invalidateMeshCellTypeCounts(component.component_id)
-            refreshTimer.restart()
+
+        function onModelAdded(modelId) {
+            treeModel.requestRefresh()
         }
+
         function onModelRemoved(modelId) {
             if (App.selection.activeModelId === modelId) {
                 treeView.selectionModel.clear()
                 App.selection.activeComponentId = -1
                 App.selection.activeModelId = -1
             }
-            refreshTimer.restart()
+            treeModel.requestRefresh()
         }
+
+        function onModelChanged(modelId) {
+            for (const component of QModelManager.query.getComponentsSummary(modelId))
+                treeModel.invalidateMeshCellTypeCounts(component.component_id)
+            treeModel.requestRefresh()
+        }
+
         function onComponentRemoved(componentId) {
             treeModel.invalidateMeshCellTypeCounts(componentId)
             if (App.selection.activeComponentId === componentId) {
@@ -122,14 +91,17 @@ Pane {
                 const ownerModelId = App.selection.activeModelId
                 treeView.selectionModel.clear()
                 App.selection.activeComponentId = -1
+                treeModel.requestRefresh()
                 App.selection.activeComponentId = QModelManager.query.hasModel(ownerModelId)
                         ? objectTree.firstComponentId(ownerModelId) : -1
+            } else {
+                treeModel.requestRefresh()
             }
-            refreshTimer.restart()
         }
+
         function onComponentChanged(componentId) {
             treeModel.invalidateMeshCellTypeCounts(componentId)
-            refreshTimer.restart()
+            treeModel.requestRefresh()
         }
     }
 
@@ -199,16 +171,13 @@ Pane {
         clip: true
         flickDeceleration: 100000
         boundsBehavior: Flickable.StopAtBounds
+        bottomMargin: 32
         columnWidthProvider: function(column) { return colWidth }
         property real colWidth: treeView.width
 
         property int toggleExpandRow: -1
-        onExpanded: (row, depth) => {
-            toggleExpandRow = row
-        }
-        onCollapsed: (row, recursively) => {
-            toggleExpandRow = row
-        }
+        onExpanded: (row, depth) => toggleExpandRow = row
+        onCollapsed: (row, recursively) => toggleExpandRow = row
 
         delegate: TreeViewDelegate {
             id: viewDelegate
@@ -433,6 +402,18 @@ Pane {
 
                 MenuSeparator {}
 
+                MenuItem {
+                    text: "展开"
+                    onTriggered: objectTree.expandSubtree(viewDelegate.row)
+                }
+
+                MenuItem {
+                    text: "折叠"
+                    onTriggered: objectTree.collapseSubtree(viewDelegate.row)
+                }
+
+                MenuSeparator {}
+
                 // 破坏性操作：文字与悬停底色用危险色，与其余菜单项区分
                 MenuItem {
                     id: deleteItem
@@ -476,6 +457,32 @@ Pane {
         }
     }
 
+    // 空白区右键：内容底部以下不遮挡行，只承接空白处右键。
+    MouseArea {
+        anchors.left: treeView.left
+        anchors.right: treeView.right
+        y: treeView.y + objectTree._blankTop
+        height: treeView.height - objectTree._blankTop
+        acceptedButtons: Qt.RightButton
+
+        onClicked: blankContextMenu.popup()
+    }
+
+    AppMenu {
+        id: blankContextMenu
+
+        MenuItem {
+            text: "全部展开"
+            onTriggered: objectTree.expandSubtree(-1)
+        }
+
+        MenuItem {
+            text: "全部折叠"
+            onTriggered: objectTree.collapseSubtree(-1)
+        }
+    }
+
+    // 子节点只更新对应对象，避免几何显隐触发网格显示时的面恢复。
     function hideNode(nodeId, depth, nodeType, componentId) {
         const idx = treeModel.findIndexByNodeId(nodeId, depth)
         treeModel.requestVisibility(idx, false)
@@ -504,22 +511,18 @@ Pane {
     }
 
     function showAllNodes() {
-        // 由渲染窗口统一恢复组件、隐藏面和隔离状态，再同步对象树。
-        App.registry.renderWindow.showAll()
+        // 与全部隐藏共用请求-回传路径，由管线逐组件恢复并回传最终状态。
+        treeModel.requestAllVisibility(true)
     }
 
     function isolateNode(nodeId) {
-        let models = QModelManager.query.listModels()
-        for (let i = 0; i < models.length; i++) {
-            let mid = models[i].model_id
-            let comps = QModelManager.query.getComponentsSummary(mid)
-            for (let j = 0; j < comps.length; j++) {
-                let cid = comps[j].component_id
-                let visible = (cid === nodeId)
-                let idx = treeModel.findIndexByNodeId(cid, 1)
-                if (idx && idx.valid) {
-                    treeModel.requestVisibility(idx, visible)
-                }
+        const models = QModelManager.query.listModels()
+        for (const model of models) {
+            const components = QModelManager.query.getComponentsSummary(model.model_id)
+            for (const component of components) {
+                const idx = treeModel.findIndexByNodeId(component.component_id, 1)
+                if (!idx || !idx.valid) continue
+                treeModel.requestVisibility(idx, component.component_id === nodeId)
             }
         }
     }
@@ -530,7 +533,7 @@ Pane {
             const components = QModelManager.query.getComponentsSummary(model.model_id)
             for (const component of components) {
                 const idx = treeModel.findIndexByNodeId(component.component_id, 1)
-                if (!idx.valid) continue
+                if (!idx || !idx.valid) continue
                 if (component.component_id !== componentId) {
                     treeModel.requestVisibility(idx, false)
                     continue
@@ -545,29 +548,22 @@ Pane {
     }
 
     function isolateModel(modelId) {
-        let models = QModelManager.query.listModels()
-        for (let i = 0; i < models.length; i++) {
-            let mid = models[i].model_id
-            let visible = (mid === modelId)
-            let idx = treeModel.findIndexByNodeId(mid, 0)
-            if (idx && idx.valid) {
-                treeModel.requestVisibility(idx, visible)
-            }
+        const models = QModelManager.query.listModels()
+        for (const model of models) {
+            const idx = treeModel.findIndexByNodeId(model.model_id, 0)
+            if (!idx || !idx.valid) continue
+            treeModel.requestVisibility(idx, model.model_id === modelId)
         }
     }
 
     function isolateSelection(ids) {
-        let models = QModelManager.query.listModels()
-        for (let i = 0; i < models.length; i++) {
-            let mid = models[i].model_id
-            let comps = QModelManager.query.getComponentsSummary(mid)
-            for (let j = 0; j < comps.length; j++) {
-                let cid = comps[j].component_id
-                let visible = ids.includes(cid)
-                let idx = treeModel.findIndexByNodeId(cid, 1)
-                if (idx && idx.valid) {
-                    treeModel.requestVisibility(idx, visible)
-                }
+        const models = QModelManager.query.listModels()
+        for (const model of models) {
+            const components = QModelManager.query.getComponentsSummary(model.model_id)
+            for (const component of components) {
+                const idx = treeModel.findIndexByNodeId(component.component_id, 1)
+                if (!idx || !idx.valid) continue
+                treeModel.requestVisibility(idx, ids.includes(component.component_id))
             }
         }
     }
