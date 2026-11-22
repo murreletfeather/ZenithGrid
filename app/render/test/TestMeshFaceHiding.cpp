@@ -205,6 +205,49 @@ TEST_CASE("EdgeSelectorHighlight preserves point identity after solid type filte
     CHECK(highlight->GetNumberOfCells() == 0);
 }
 
+TEST_CASE("Other 2D records use their own filter and leave independent edges alone", "[mesh-types]")
+{
+    MeshData mesh;
+    mesh.vertex_positions_ = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 } };
+    mesh.face_vertices_ = { 0, 0, 1, 0, 1, 2 };
+    mesh.face_vertices_offset_ = { 0, 0, 1, 3, 6 };
+    mesh.edge_vertices_ = { 1, 2 };
+    mesh.face_attributes_["f_vector_3"].assign(12, 1.0);
+    MeshPipelineData data;
+    data.loadModelData(MakeMeshDataVtk(mesh));
+
+    // “其他”保留原始面 ID，只有实际的三角面产生箭头。
+    vtkNew<vtkRenderer> renderer;
+    MeshActor actor(renderer);
+    const auto original = data.createSnapshot();
+    CHECK(faceIdValues(original->visible_faces) == std::vector<vtkIdType> { 0, 1, 2, 3 });
+    actor.applyDataSnapshot(original);
+    actor.setRenderStrategy(std::make_unique<AttriRenderStrategyVector>());
+    actor.renderAttribute("f_vector_3", { });
+    auto* mapper = AttributeOperator(&actor).getGlyph3DMapper();
+    mapper->Update();
+    const auto arrow_cells = mapper->GetInput()->GetNumberOfCells();
+    REQUIRE(arrow_cells > 0);
+
+    // 不足三个点的三条记录共用“其他”，三角形和独立边各自保留原始身份。
+    data.setCellTypeVisibility(2, VTK_EMPTY_CELL, false);
+    auto snapshot = data.createSnapshot();
+    CHECK(faceIdValues(snapshot->visible_faces) == std::vector<vtkIdType> { 3 });
+    actor.applyDataSnapshot(snapshot);
+    mapper->Update();
+    CHECK(mapper->GetInput()->GetNumberOfCells() == arrow_cells);
+    CHECK(snapshot->visible_edges->GetNumberOfLines() == 1);
+    data.setCellTypeVisibility(2, -1, false);
+    CHECK(data.createSnapshot()->visible_faces->GetNumberOfCells() == 0);
+    data.setCellTypeVisibility(2, VTK_EMPTY_CELL, true);
+    snapshot = data.createSnapshot();
+    CHECK(faceIdValues(snapshot->visible_faces) == std::vector<vtkIdType> { 0, 1, 2 });
+    actor.applyDataSnapshot(snapshot);
+    mapper->Update();
+    CHECK(mapper->GetInput()->GetNumberOfCells() == 0);
+    CHECK(snapshot->visible_edges->GetNumberOfLines() == 1);
+}
+
 TEST_CASE("Mesh cell types compose with manual hiding, clipping, IDs and vector display", "[mesh-types]")
 {
     // 六面体和金字塔共享一个四边形面，过滤后必须重新暴露该面。
@@ -261,6 +304,10 @@ TEST_CASE("Mesh cell types compose with manual hiding, clipping, IDs and vector 
     const auto clipped = data.createSnapshot();
     CHECK(clipped->solid_surface->GetNumberOfCells() == 0);
     CHECK(clipped->solid_internal_edges == filtered->solid_internal_edges);
+    // 视口裁剪仍沿用原有语义，已启用的体类型继续显示自己的向量。
+    actor->applyDataSnapshot(clipped);
+    attribute.getGlyph3DMapper()->Update();
+    CHECK(attribute.getGlyph3DMapper()->GetInput()->GetNumberOfCells() * 2 == original_glyph_cells);
     data.setClipPlane(nullptr);
     data.setCellTypeVisibility(3, -1, false);
     const auto empty = data.createSnapshot();
@@ -337,51 +384,100 @@ TEST_CASE("Cell vector filtering preserves precision and overall visibility", "[
     }
     actor->setRenderStyle(MeshRenderStyle::Face);
     CHECK(attribute.getGlyph3DActor()->GetVisibility());
+
+    // 保持楔体隐藏，将网格沿 Y 拉伸并沿 X 平移。六面体箭头移到新中心，沿用当前缩放。
+    const double old_min_x = filtered_glyph->GetBounds()[0];
+    const double old_height = filtered_glyph->GetBounds()[5] - filtered_glyph->GetBounds()[4];
+    REQUIRE(old_height > 0.0);
+    for (auto& point : mesh.vertex_positions_) {
+        point[0] += 16.0;
+        point[1] *= 2.0;
+    }
+    data.loadModelData(MakeMeshDataVtk(mesh));
+    actor->applyDataSnapshot(data.createSnapshot());
+    attribute.getGlyph3DMapper()->Update();
+    auto* reloaded_glyph = attribute.getGlyph3DMapper()->GetInput();
+    REQUIRE(reloaded_glyph->GetNumberOfPoints() * 2 == original_glyph->GetNumberOfPoints());
+    CHECK(reloaded_glyph->GetBounds()[0] == old_min_x + 16.0);
+    CHECK(reloaded_glyph->GetBounds()[5] - reloaded_glyph->GetBounds()[4] == old_height);
     data.setVisibility(false);
     data.showAllCellTypes();
     actor->applyDataSnapshot(data.createSnapshot());
     CHECK_FALSE(attribute.getGlyph3DActor()->GetVisibility());
+    attribute.getGlyph3DMapper()->Update();
+    CHECK(attribute.getGlyph3DMapper()->GetInput()->GetNumberOfPoints() == original_glyph->GetNumberOfPoints());
+
+    // 重载移除了向量属性时，重新显示组件也不会恢复上一份网格的箭头。
+    mesh.solid_attributes_.erase("s_isolation_vector_3");
+    data.loadModelData(MakeMeshDataVtk(mesh));
+    data.setVisibility(true);
+    actor->applyDataSnapshot(data.createSnapshot());
+    CHECK_FALSE(attribute.getGlyph3DActor()->GetVisibility());
 }
 
-TEST_CASE("Mesh type reversal complements effective local visibility and preserves clipping", "[mesh-types]")
+TEST_CASE("Mesh visibility reversal keeps manually hidden face IDs restorable", "[mesh-types]")
 {
-    MeshData mesh = MakeMeshData();
-    mesh.edge_vertices_.clear();
+    auto mesh = MakeMeshData();
     MeshPipelineData data;
     data.loadModelData(MakeMeshDataVtk(mesh));
-    data.hideFaces({ 0 });
-    data.setCellTypeVisibility(2, 5, false);
-    data.setCellTypeVisibility(3, 13, false);
-    const auto original = data.createSnapshot();
-    REQUIRE(faceIdValues(original->visible_faces) == std::vector<vtkIdType> { 3 });
-    REQUIRE(data.reverseVisibility());
-    const auto reversed = data.createSnapshot();
-    CHECK(faceIdValues(reversed->visible_faces) == std::vector<vtkIdType> { 0, 1, 2, 4 });
-    CHECK(reversed->hidden_solid_types == std::set<int> { 12 });
-    REQUIRE(data.reverseVisibility());
-    CHECK(faceIdValues(data.createSnapshot()->visible_faces) == faceIdValues(original->visible_faces));
-    CHECK(data.hiddenCellTypes(3) == original->hidden_solid_types);
 
-    // 类型全部关闭并不等于总开关关闭；反转应恢复有效单元，继续保留裁剪。
-    data.setCellTypeVisibility(2, -1, false);
-    data.setCellTypeVisibility(3, -1, false);
-    REQUIRE_FALSE(data.isVisible());
-    MeshClipPlane clip;
-    clip.enabled = true;
-    clip.origin = { -1.0e6, 0, 0 };
-    data.setClipPlane(clip);
+    // 所有三角面逐个隐藏，再反转两次，仍能通过原来的逐面入口恢复。
+    const std::vector<vtkIdType> triangles { 1, 2, 4 };
+    data.hideFaces(triangles);
+    const auto hidden = faceIdValues(data.createSnapshot()->visible_faces);
+    REQUIRE(hidden == std::vector<vtkIdType> { 0, 3 });
     REQUIRE(data.reverseVisibility());
-    CHECK(data.isVisible());
-    const auto clipped = data.createSnapshot();
-    CHECK(clipped->clip.enabled);
-    CHECK(clipped->clip.origin == clip.origin);
-    CHECK(clipped->visible_faces->GetNumberOfCells() == 0);
-    CHECK(clipped->solid_surface->GetNumberOfCells() == 0);
-    data.setClipPlane(nullptr);
-    const auto restored = data.createSnapshot();
-    CHECK(faceIdValues(restored->visible_faces) == std::vector<vtkIdType> { 0, 1, 2, 3, 4 });
-    CHECK(restored->hidden_solid_types.empty());
-    CHECK(restored->solid_surface->GetNumberOfCells() == 11);
+    REQUIRE(data.reverseVisibility());
+    const auto twice = data.createSnapshot();
+    CHECK(faceIdValues(twice->visible_faces) == hidden);
+    CHECK(twice->hidden_face_types.empty());
+    data.showFaces(triangles);
+    CHECK(faceIdValues(data.createSnapshot()->visible_faces) == std::vector<vtkIdType> { 0, 1, 2, 3, 4 });
+}
+
+TEST_CASE("Tree type filters and viewport face visibility remain independent", "[mesh-types]")
+{
+    auto mesh = MakeMeshData();
+    MeshPipelineData data;
+    data.loadModelData(MakeMeshDataVtk(mesh));
+    data.hideFaces({ 1 });
+
+    SECTION("reopening a face type or the 2D group preserves a manually hidden triangle")
+    {
+        int type = VTK_TRIANGLE;
+        SECTION("triangle type") { }
+        SECTION("whole 2D group") { type = -1; }
+        data.setCellTypeVisibility(2, type, false);
+        const auto hidden = data.createSnapshot();
+        if (type == VTK_TRIANGLE)
+            CHECK(faceIdValues(hidden->visible_faces) == std::vector<vtkIdType> { 0, 3 });
+        else
+            CHECK(hidden->visible_faces->GetNumberOfCells() == 0);
+        data.setCellTypeVisibility(2, type, true);
+        CHECK(faceIdValues(data.createSnapshot()->visible_faces) == std::vector<vtkIdType> { 0, 2, 3, 4 });
+    }
+
+    SECTION("viewport face reversal and show preserve face and solid filters")
+    {
+        data.setCellTypeVisibility(2, VTK_TRIANGLE, false);
+        data.setCellTypeVisibility(3, VTK_WEDGE, false);
+        data.hideFaces({ 0 });
+        const auto original = data.createSnapshot();
+        REQUIRE(faceIdValues(original->visible_faces) == std::vector<vtkIdType> { 3 });
+
+        // 逐面反转后面 0、1 本应可见；面 1 仍由树上的三角形开关隐藏。
+        REQUIRE(data.reverseVisibility());
+        const auto reversed = data.createSnapshot();
+        CHECK(faceIdValues(reversed->visible_faces) == std::vector<vtkIdType> { 0 });
+        CHECK(reversed->hidden_face_types == original->hidden_face_types);
+        CHECK(reversed->hidden_solid_types == original->hidden_solid_types);
+        CHECK(reversed->solid_surface->GetNumberOfCells() == original->solid_surface->GetNumberOfCells());
+
+        REQUIRE(data.reverseVisibility());
+        CHECK(faceIdValues(data.createSnapshot()->visible_faces) == std::vector<vtkIdType> { 3 });
+        data.showFaces({ 0, 1 });
+        CHECK(faceIdValues(data.createSnapshot()->visible_faces) == std::vector<vtkIdType> { 0, 3 });
+    }
 }
 
 TEST_CASE("Scalar coloring uses the first point edge face or solid attribute by name", "[scalar-range]")
@@ -892,10 +988,13 @@ TEST_CASE("face isolation preserves ordinary vector and scalar attribute renderi
     env.actor->renderAttribute(attribute, { });
     attribute_op.getGlyph3DMapper()->Update();
     REQUIRE(attribute_op.getGlyph3DMapper()->GetInput() != nullptr);
-    REQUIRE(attribute_op.getGlyph3DMapper()->GetInput()->GetNumberOfCells() > 0);
+    const auto all_arrow_cells = attribute_op.getGlyph3DMapper()->GetInput()->GetNumberOfCells();
+    REQUIRE(all_arrow_cells > 0);
     REQUIRE(glyph->GetVisibility());
     env.actor->isolateFaces({ 0, 2 });
     REQUIRE(glyph->GetVisibility());
+    attribute_op.getGlyph3DMapper()->Update();
+    CHECK(attribute_op.getGlyph3DMapper()->GetInput()->GetNumberOfCells() == all_arrow_cells);
 
     // 隔离不再屏蔽同组件的向量、体和独立边。
     env.actor->renderAttribute(attribute, { });

@@ -314,6 +314,8 @@ private:
     void publishSelection();
     //! @brief 只应用网格/几何显隐，不触发回传；由组件级操作合并后统一通知。
     void applyMeshVisibility(Index component_id, bool visibility);
+    /** @brief 发布整体或类型显隐结果；仅网格输出变化时清理旧拾取。 */
+    void publishMeshVisibilityUpdate(Index component_id);
     void applyGeometryVisibility(Index component_id, bool visibility);
     /** @brief 在 GUI 线程发布当前显隐结果，对象树只接收最新状态。 */
     void publishComponentVisibility(Index component_id);

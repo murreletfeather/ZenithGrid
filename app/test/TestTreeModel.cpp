@@ -19,6 +19,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <initializer_list>
 #include <memory>
+#include <vtkCellType.h>
 
 namespace {
 QCoreApplication& application()
@@ -30,15 +31,24 @@ QCoreApplication& application()
     return app;
 }
 
+//! @brief 用有效三角面和四面体构造指定规模的对象树测试网格。
 std::unique_ptr<MeshData> makeCountMesh(int face_count, int solid_count)
 {
     auto mesh = std::make_unique<MeshData>();
-    mesh->vertex_positions_ = { { 0.0, 0.0, 0.0 }, { 1.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0 } };
-    mesh->vertex_count_ = 3;
-    if (face_count > 0)
-        mesh->face_vertices_offset_.assign(static_cast<size_t>(face_count + 1), 0);
-    if (solid_count > 0)
-        mesh->solid_types_.assign(static_cast<size_t>(solid_count), 0);
+    mesh->init();
+    mesh->vertex_positions_ = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+    mesh->vertex_count_ = 4;
+
+    for (int face = 0; face < face_count; ++face) {
+        mesh->face_vertices_.insert(mesh->face_vertices_.end(), { 0, 1, 2 });
+        mesh->face_vertices_offset_.push_back(static_cast<Index>(mesh->face_vertices_.size()));
+    }
+    for (int solid = 0; solid < solid_count; ++solid) {
+        mesh->solid_types_.push_back(VTK_TETRA);
+        mesh->solid_vertices_.insert(mesh->solid_vertices_.end(), { 0, 1, 2, 3 });
+        mesh->solid_vertices_offset_.push_back(static_cast<Index>(mesh->solid_vertices_.size()));
+        mesh->solid_faces_offset_.push_back(0);
+    }
     return mesh;
 }
 
@@ -556,6 +566,9 @@ TEST_CASE("TreeModel keeps count child order and numbers", "[TreeModel]")
     ComponentDatas components;
     auto mesh_component = std::make_unique<ComponentData>();
     mesh_component->mesh = makeCountMesh(1, 1);
+    // 面表中的空记录归入 2D 的“其他”，与三角形分别计数和控制。
+    auto& offsets = mesh_component->mesh->face_vertices_offset_;
+    offsets.push_back(offsets.back());
     components.push_back(std::move(mesh_component));
     auto geometry_component = std::make_unique<ComponentData>();
     geometry_component->geometry = std::make_unique<GeometryData>();
@@ -585,11 +598,19 @@ TEST_CASE("TreeModel keeps count child order and numbers", "[TreeModel]")
 
     QModelIndex mesh_index = child_of_type(mesh_component_index, TreeNode::NodeType::Mesh);
     REQUIRE(mesh_index.isValid());
-    CHECK(tree.data(mesh_index, TreeModel::NumberRole).toString() == "2");
+    CHECK(tree.data(mesh_index, TreeModel::NumberRole).toString() == "3");
     REQUIRE(tree.rowCount(mesh_index) == 2);
-    CHECK(tree.data(tree.index(0, 0, mesh_index), TreeModel::NodeTypeRole).toInt()
-        == static_cast<int>(TreeNode::NodeType::D2));
-    CHECK(tree.data(tree.index(0, 0, mesh_index), TreeModel::NumberRole).toString() == "1");
+    const auto faces = tree.index(0, 0, mesh_index);
+    CHECK(tree.data(faces, TreeModel::NodeTypeRole).toInt() == static_cast<int>(TreeNode::NodeType::D2));
+    CHECK(tree.data(faces, TreeModel::NumberRole).toString() == "2");
+    REQUIRE(tree.rowCount(faces) == 2);
+    const auto other = findCellTypeIndex(tree, faces, VTK_EMPTY_CELL);
+    REQUIRE(other.isValid());
+    CHECK(tree.data(other, TreeModel::NameRole).toString() == QStringLiteral("其他"));
+    CHECK(tree.data(other, TreeModel::NumberRole).toInt() == 1);
+    tree.syncComponentVisibility(mesh_component_id, true, false, { VTK_EMPTY_CELL }, { });
+    CHECK_FALSE(tree.data(other, TreeModel::IsVisibleRole).toBool());
+    CHECK(tree.data(findCellTypeIndex(tree, faces, VTK_TRIANGLE), TreeModel::IsVisibleRole).toBool());
     CHECK(tree.data(tree.index(1, 0, mesh_index), TreeModel::NodeTypeRole).toInt()
         == static_cast<int>(TreeNode::NodeType::D3));
     CHECK(tree.data(tree.index(1, 0, mesh_index), TreeModel::NumberRole).toString() == "1");
@@ -619,6 +640,7 @@ TEST_CASE("TreeModel keeps count child order and numbers", "[TreeModel]")
     REQUIRE(component_operator);
     component_operator->replaceMesh(makeCountMesh(1, 0));
     model.flushNotifications();
+    tree.invalidateMeshCellTypeCounts(mesh_component_id);
     tree.refresh();
 
     mesh_index = child_of_type(mesh_component_index, TreeNode::NodeType::Mesh);
@@ -631,6 +653,7 @@ TEST_CASE("TreeModel keeps count child order and numbers", "[TreeModel]")
 
     component_operator->replaceMesh(makeCountMesh(0, 0));
     model.flushNotifications();
+    tree.invalidateMeshCellTypeCounts(mesh_component_id);
     tree.refresh();
 
     mesh_index = child_of_type(mesh_component_index, TreeNode::NodeType::Mesh);

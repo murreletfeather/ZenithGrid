@@ -672,10 +672,10 @@ void QRenderWindow::applyFaceOperation(FaceOperation operation, const std::vecto
             auto* pipeline = found != mesh_pipeline_data_.end() && found->second->generation() != 0
                 ? found->second.get()
                 : nullptr;
-            const bool mesh_visible = pipeline && pipeline->isVisible();
-            const bool component_visible = mesh_visible || (geometry_visibility_.contains(id) && geometry_visibility_.at(id));
+            const bool mesh_enabled = pipeline && pipeline->isVisibilityEnabled();
+            const bool component_visible = mesh_enabled || (geometry_visibility_.contains(id) && geometry_visibility_.at(id));
             if (pipeline) {
-                if (!mesh_visible && component_visible)
+                if (!mesh_enabled && component_visible)
                     pipeline->setVisibility(false);
                 else
                     pipeline->reverseVisibility();
@@ -786,26 +786,37 @@ void QRenderWindow::applyMeshVisibility(Index component_id, bool visibility)
         pipeline->showAllFaces();
         pipeline->showAllCellTypes();
     }
-    // 未加载时只保存 GUI 意图，由首次有效快照携带，避免旧的无版本命令覆盖新状态。
-    if (pipeline->generation() != 0) {
-        const auto previous = mesh_snapshots_.at(component_id);
-        const auto snapshot = prepareMeshSnapshot(component_id);
-        // 仅恢复导致面输出重建时清理旧下标，普通显隐切换保留有效选择。
-        const bool faces_changed = previous->visible_faces != snapshot->visible_faces;
-        dispatch_async([component_id, visibility, snapshot, faces_changed,
-                           revision = selection_revision_, this](vtkRenderWindow*, vtkUserData user_data) {
-            auto* vtk = Data::SafeDownCast(user_data);
-            if (faces_changed) {
-                render_selection_revision_ = revision;
-                select_manager_->clearSelection();
-            }
-            vtk->mesh_actor_manager_->loadMesh(component_id, snapshot, vtk->renderer_);
-            select_manager_->setMeshHighlightVisible(component_id, visibility);
-            select_manager_->refreshComponentHighlight();
-            if (faces_changed)
-                publishSelection();
-        });
+    // 未加载时只保存 GUI 意图，由首次有效快照携带。
+    if (pipeline->generation() != 0)
+        publishMeshVisibilityUpdate(component_id);
+}
+
+void QRenderWindow::publishMeshVisibilityUpdate(Index component_id)
+{
+    const auto previous = mesh_snapshots_.at(component_id);
+    const auto snapshot = mesh_pipeline_data_.at(component_id)->createSnapshot();
+    const bool outputs_changed = snapshot->mesh_outputs_rebuilt;
+    if (!outputs_changed && snapshot->visible == previous->visible)
+        return;
+
+    mesh_snapshots_[component_id] = snapshot;
+    // 拾取输出改变时立即丢弃 GUI 侧选区；总开关切换保留有效下标。
+    if (outputs_changed) {
+        selected_faces_.clear();
+        selected_face_generations_.clear();
     }
+    dispatch_async([component_id, snapshot, outputs_changed, revision = selection_revision_, this](vtkRenderWindow*, vtkUserData user_data) {
+        auto* vtk = Data::SafeDownCast(user_data);
+        if (outputs_changed) {
+            render_selection_revision_ = revision;
+            select_manager_->clearSelection();
+        }
+        vtk->mesh_actor_manager_->loadMesh(component_id, snapshot, vtk->renderer_);
+        select_manager_->setMeshHighlightVisible(component_id, snapshot->visible);
+        select_manager_->refreshComponentHighlight();
+        if (outputs_changed)
+            publishSelection();
+    });
 }
 
 void QRenderWindow::setGeometryVisibility(Index component_id, bool visibility)
@@ -876,18 +887,16 @@ void QRenderWindow::publishSelection()
 
 void QRenderWindow::publishComponentVisibility(Index component_id)
 {
-    const auto pipeline = mesh_pipeline_data_.find(component_id);
-    const bool mesh_visible = pipeline != mesh_pipeline_data_.end() && pipeline->second->generation() != 0
-        && pipeline->second->isVisibilityEnabled();
+    const auto mesh = mesh_snapshots_.find(component_id);
     const auto geometry = geometry_visibility_.find(component_id);
     QVariantList hidden_faces, hidden_solids;
-    if (pipeline != mesh_pipeline_data_.end()) {
-        for (int type : pipeline->second->hiddenCellTypes(2))
+    if (mesh != mesh_snapshots_.end()) {
+        for (int type : mesh->second->hidden_face_types)
             hidden_faces.push_back(type);
-        for (int type : pipeline->second->hiddenCellTypes(3))
+        for (int type : mesh->second->hidden_solid_types)
             hidden_solids.push_back(type);
     }
-    emit componentVisibilityChanged(component_id, mesh_visible,
+    emit componentVisibilityChanged(component_id, mesh != mesh_snapshots_.end() && mesh->second->visible,
         geometry != geometry_visibility_.end() && geometry->second, hidden_faces, hidden_solids);
 }
 
@@ -906,17 +915,7 @@ void QRenderWindow::setMeshCellVisibility(Index component_id, int dimension, int
     pipeline.setCellTypeVisibility(dimension, cell_type, visible);
     if (visible)
         pipeline.setVisibility(true);
-    const auto snapshot = prepareMeshSnapshot(component_id);
-    dispatch_async([this, component_id, snapshot, revision = selection_revision_](vtkRenderWindow*, vtkUserData user_data) {
-        auto* vtk = Data::SafeDownCast(user_data);
-        // 类型过滤也会重排拾取下标，必须与快照安装一起释放旧选择。
-        render_selection_revision_ = revision;
-        select_manager_->clearSelection();
-        vtk->mesh_actor_manager_->loadMesh(component_id, snapshot, vtk->renderer_);
-        select_manager_->setMeshHighlightVisible(component_id, snapshot->visible);
-        select_manager_->refreshComponentHighlight();
-        publishSelection();
-    });
+    publishMeshVisibilityUpdate(component_id);
     publishComponentVisibility(component_id);
 }
 

@@ -14,6 +14,7 @@
 #include <vtkPoints.h>
 #include <vtkPolyData.h>
 #include <vtkSmartPointer.h>
+#include <vtkUnsignedCharArray.h>
 #include <vtkUnstructuredGrid.h>
 
 namespace {
@@ -38,7 +39,8 @@ vtkSmartPointer<vtkPolyData> cellGlyphInput(vtkDataSet& data, vtkPolyData& cente
     vtkDataArray& array, const std::set<int>& hidden_types)
 {
     auto input = vtkSmartPointer<vtkPolyData>::New();
-    if (hidden_types.empty()) {
+    auto* ghosts = data.GetCellGhostArray();
+    if (hidden_types.empty() && !ghosts) {
         input->SetPoints(centers.GetPoints());
         input->GetPointData()->SetVectors(&array);
         return input;
@@ -49,7 +51,9 @@ vtkSmartPointer<vtkPolyData> cellGlyphInput(vtkDataSet& data, vtkPolyData& cente
     vectors->SetName(array.GetName());
     vectors->SetNumberOfComponents(array.GetNumberOfComponents());
     for (vtkIdType id = 0; id < data.GetNumberOfCells(); ++id) {
-        if (!hidden_types.contains(data.GetCellType(id))) {
+        // 面表中的退化记录保留原始下标，但没有可用来绘制箭头的面。
+        if ((!ghosts || !(ghosts->GetValue(id) & vtkDataSetAttributes::HIDDENCELL))
+            && !hidden_types.contains(data.GetCellType(id))) {
             points->InsertNextPoint(centers.GetPoint(id));
             vectors->InsertNextTuple(id, &array);
         }

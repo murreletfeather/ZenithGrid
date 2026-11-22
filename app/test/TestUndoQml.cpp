@@ -1157,6 +1157,53 @@ TEST_CASE("Scalar UI skips unrenderable named attributes and applies the matchin
     CHECK(viewport.window() == nullptr);
 }
 
+TEST_CASE("Actual QML keeps hidden mesh types across viewport reversal next to CAD", "[QML][visibility][mesh-types]")
+{
+    application();
+    QmlFixture f;
+    auto& model = *f.manager->getModelManager();
+    model.setUndoRecorder(nullptr);
+
+    // 一个组件同时显示 CAD 和仅含三角面的网格。
+    auto component = std::make_unique<ComponentData>();
+    component->geometry = std::make_unique<GeometryData>();
+    component->geometry->setRootShape(GeometryBuilder::makeBox(0, 0, 0, 1, 1, 1));
+    component->mesh = std::make_unique<MeshData>();
+    auto& mesh = *component->mesh;
+    mesh.vertex_positions_ = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 } };
+    mesh.vertex_count_ = 3;
+    mesh.face_vertices_ = { 0, 1, 2 };
+    mesh.face_vertices_offset_ = { 0, 3 };
+    ComponentDatas components;
+    components.push_back(std::move(component));
+    const auto model_id = model.addModel("filtered mesh and CAD", std::move(components));
+    const auto id = model.modelById(model_id)->componentIds().front();
+    auto* tree = f.tree->findChild<TreeModel*>();
+    auto* viewport = f.viewport->findChild<QRenderWindow*>();
+    REQUIRE(tree);
+    REQUIRE(viewport);
+    REQUIRE(tree->refresh());
+
+    const auto component_index = tree->findIndexByNodeId(id, 1);
+    const auto mesh_index = tree->index(0, 0, component_index);
+    const auto geometry_index = tree->index(1, 0, component_index);
+    const auto triangle = tree->index(0, 0, tree->index(0, 0, mesh_index));
+    REQUIRE(tree->data(triangle, TreeModel::IsVisibleRole).toBool());
+    REQUIRE(tree->data(geometry_index, TreeModel::IsVisibleRole).toBool());
+    REQUIRE(tree->requestVisibility(triangle, false));
+    REQUIRE_FALSE(tree->data(mesh_index, TreeModel::IsVisibleRole).toBool());
+
+    // 未手动隐藏面时，视口反转切换整体显隐，两次操作都保留三角形类型过滤。
+    viewport->reverseComponentVisibility(id);
+    CHECK_FALSE(tree->data(triangle, TreeModel::IsVisibleRole).toBool());
+    CHECK_FALSE(tree->data(geometry_index, TreeModel::IsVisibleRole).toBool());
+    viewport->reverseComponentVisibility(id);
+    CHECK_FALSE(tree->data(triangle, TreeModel::IsVisibleRole).toBool());
+    CHECK(tree->data(geometry_index, TreeModel::IsVisibleRole).toBool());
+    REQUIRE(tree->requestVisibility(triangle, true));
+    CHECK(tree->data(triangle, TreeModel::IsVisibleRole).toBool());
+}
+
 TEST_CASE("Actual QML synchronizes reversed mesh and geometry visibility across tree refresh", "[QML][visibility]")
 {
     application();

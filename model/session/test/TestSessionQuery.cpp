@@ -30,8 +30,9 @@ TEST_CASE("SessionQuery counts original linear face and volume types", "[session
     mesh.vertex_positions_.resize(8);
     mesh.vertex_count_ = 8;
     mesh.edge_vertices_ = { 0, 1, 1, 2 };
-    mesh.face_vertices_ = { 0, 1, 2, 0, 1, 2, 3, 0, 1, 2, 3, 4 };
-    mesh.face_vertices_offset_ = { 0, 3, 7, 12 };
+    // 面表中 0 到 2 点的记录归为其他，独立边仍只计入边。
+    mesh.face_vertices_ = { 0, 0, 1, 0, 1, 2, 0, 1, 2, 3, 0, 1, 2, 3, 4 };
+    mesh.face_vertices_offset_ = { 0, 0, 1, 3, 6, 10, 15 };
     mesh.solid_types_ = { 10, 12, 13, 14, 10 };
     mesh.solid_vertices_ = { 0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 0, 1, 2, 4 };
     mesh.solid_vertices_offset_ = { 0, 4, 12, 18, 23, 27 };
@@ -43,10 +44,10 @@ TEST_CASE("SessionQuery counts original linear face and volume types", "[session
     CHECK(summary.has_mesh);
     CHECK(summary.vertex_count == 8);
     CHECK(summary.edge_count == 2);
-    CHECK(summary.face_count == 3);
+    CHECK(summary.face_count == 6);
     CHECK(summary.solid_count == 5);
     const auto counts = query.meshCellTypeCounts(id);
-    CHECK(counts.face_type_counts == std::map<int, Index> { { 5, 1 }, { 7, 1 }, { 9, 1 } });
+    CHECK(counts.face_type_counts == std::map<int, Index> { { 0, 3 }, { 5, 1 }, { 7, 1 }, { 9, 1 } });
     CHECK(counts.solid_type_counts == std::map<int, Index> { { 10, 2 }, { 12, 1 }, { 13, 1 }, { 14, 1 } });
 }
 

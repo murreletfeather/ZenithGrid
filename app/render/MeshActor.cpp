@@ -8,6 +8,7 @@
 #include <vtkActor.h>
 #include <vtkCellData.h>
 #include <vtkDataSetAttributes.h>
+#include <vtkGlyph3D.h>
 #include <vtkMinimalStandardRandomSequence.h>
 #include <vtkNamedColors.h>
 #include <vtkPlane.h>
@@ -90,17 +91,14 @@ void MeshActor::applyDataSnapshot(std::shared_ptr<const MeshDataSnapshot> snapsh
         return;
     const bool reloaded = snapshot->generation != data_generation_;
     const bool display_changed = visibility_ != snapshot->visible;
-    const bool types_changed = data_snapshot_
-        && (data_snapshot_->hidden_face_types != snapshot->hidden_face_types
-            || data_snapshot_->hidden_solid_types != snapshot->hidden_solid_types);
+    const bool faces_changed = data_snapshot_ && data_snapshot_->hidden_face_types != snapshot->hidden_face_types;
+    const bool solids_changed = data_snapshot_ && data_snapshot_->hidden_solid_types != snapshot->hidden_solid_types;
     data_snapshot_ = std::move(snapshot);
     const auto& data = *data_snapshot_;
     data_generation_ = data.generation;
     data_revision_ = data.revision;
     visibility_ = data.visible;
     if (reloaded) {
-        active_attribute_name_.clear();
-        active_attribute_args_.clear();
         // 属性和选择继续读取完整原始数据，但包装独立于 GUI 管线。
         model_data_ = data.model_data;
         face_data_->ShallowCopy(data.original_faces);
@@ -137,9 +135,31 @@ void MeshActor::applyDataSnapshot(std::shared_ptr<const MeshDataSnapshot> snapsh
     solid_mapper_->Modified();
     if (reloaded || display_changed)
         applyStyle();
-    // 已开启的向量属性也必须更新，不能保留隐藏类型的旧箭头几何。
-    if (types_changed && !reloaded && !active_attribute_name_.empty())
-        renderAttribute(active_attribute_name_, active_attribute_args_);
+
+    // 仅在源网格重载或类型开关变化时更新已启用的向量箭头。
+    if ((!reloaded && !faces_changed && !solids_changed) || !glyph3D_mapper_->GetNumberOfInputConnections(0))
+        return;
+    auto* glyph = vtkGlyph3D::SafeDownCast(glyph3D_mapper_->GetInputAlgorithm());
+    auto* input = glyph ? vtkPolyData::SafeDownCast(glyph->GetInput()) : nullptr;
+    auto* vectors = input ? input->GetPointData()->GetVectors() : nullptr;
+    if (!vectors)
+        return;
+
+    // 输入已绑定向量数组，重新使用其名称即可；点和边只随源网格重载。
+    const std::string name = vectors->GetName();
+    if (reloaded) {
+        renderAttribute(name, { { "glyph_scale", glyph->GetScaleFactor() } });
+        return;
+    }
+
+    // 类型切换只替换受影响的中心点和向量，沿用正在绘制的箭头及缩放。
+    AttributeOperator op(this);
+    const auto attribute = findScalarAttribute(name, op.getFacePointData(), op.getEdgeCellData(),
+        op.getFaceCellData(), op.getSolidCellData());
+    if (faces_changed && attribute.type == ElementType::FACE)
+        glyph->SetInputData(op.getFaceGlyphInput(name));
+    else if (solids_changed && attribute.type == ElementType::SOLID)
+        glyph->SetInputData(op.getSolidGlyphInput(name));
 }
 
 void MeshActor::syncDisplayAttributes()
@@ -191,7 +211,7 @@ void MeshActor::applyStyle()
         return;
     }
 
-    glyph3D_actor_->SetVisibility(true);
+    glyph3D_actor_->SetVisibility(glyph3D_mapper_->GetNumberOfInputConnections(0) > 0);
 
     if (style_ == MeshRenderStyle::WireframeInternal) {
         solid_mapper_->SetInputConnection(solid_internal_source_->GetOutputPort());
@@ -285,8 +305,6 @@ TopologyDiagnosticActor& MeshActor::topologyDiagnostics()
 
 void MeshActor::cancelActiveAttribute()
 {
-    active_attribute_name_.clear();
-    active_attribute_args_.clear();
     if (render_strategy_) {
         AttributeOperator op(this);
         render_strategy_->cancelActiveAttribute(op);
@@ -296,8 +314,8 @@ void MeshActor::cancelActiveAttribute()
 
 void MeshActor::setRenderStrategy(std::unique_ptr<IAttributeRenderStrategy> strategy)
 {
-    active_attribute_name_.clear();
-    active_attribute_args_.clear();
+    glyph3D_mapper_->RemoveAllInputConnections(0);
+    glyph3D_actor_->VisibilityOff();
     render_strategy_ = std::move(strategy);
 }
 
@@ -307,16 +325,7 @@ void MeshActor::renderAttribute(
 {
     if (render_strategy_) {
         AttributeOperator op(this);
-        render_strategy_->render(op, attr_name, args);
-        // 标量、颜色与纹理随可见数据透传，仅箭头需要重新生成几何；
-        // 不重放其他策略，避免类型切换抢占窗口共享的颜色表。
-        if (glyph3D_actor_->GetVisibility()) {
-            active_attribute_name_ = attr_name;
-            active_attribute_args_ = std::move(args);
-        } else {
-            active_attribute_name_.clear();
-            active_attribute_args_.clear();
-        }
+        render_strategy_->render(op, attr_name, std::move(args));
         syncDisplayAttributes();
         // 策略只决定属性的局部表现，不能越过组件总开关或隐藏渲染样式。
         if (!visibility_ || style_ == MeshRenderStyle::Hidden)

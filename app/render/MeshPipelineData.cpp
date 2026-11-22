@@ -30,6 +30,12 @@
 namespace {
 std::atomic_uint64_t next_mesh_generation { 0 };
 
+/** @brief 读取原始面的 VTK 类型；VTK 将不足三个点的 Polys 也报告为多边形。 */
+int treeFaceType(vtkPolyData& faces, vtkIdType id)
+{
+    return faces.GetPolys()->GetCellSize(id) < 3 ? VTK_EMPTY_CELL : faces.GetCellType(id);
+}
+
 /** @brief 只复制数据集包装；坐标、属性和连通性数组在发布后只读共享。 */
 vtkSmartPointer<vtkPolyData> publishPolyData(vtkPolyData* input)
 {
@@ -264,6 +270,15 @@ void MeshPipelineData::loadModelData(const MeshDataVtk& data)
         // face poly data
         face_poly->SetPoints(points_);
         face_poly->SetPolys(poly_data);
+        // 不足三个点的记录保留原始面 ID，但不参与面绘制或中心箭头的生成。
+        vtkUnsignedCharArray* ghosts = nullptr;
+        for (size_t i = 1; i < vtk_offsets.size(); ++i) {
+            if (vtk_offsets[i] - vtk_offsets[i - 1] < 3) {
+                if (!ghosts)
+                    ghosts = face_poly->AllocateCellGhostArray();
+                ghosts->SetValue(i - 1, vtkDataSetAttributes::HIDDENCELL);
+            }
+        }
 
         face_poly->GetPointData()->AddArray(original_point_ids_.GetPointer());
 
@@ -346,26 +361,6 @@ void MeshPipelineData::setVisibility(bool visible)
     visible_ = visible;
 }
 
-bool MeshPipelineData::isVisible() const
-{
-    assertOwnerThread();
-    if (!visible_ || !source_)
-        return false;
-    if (!source_->edge_vertices_.empty())
-        return true;
-    for (auto type : source_->solid_types_) {
-        if (!hidden_solid_types_.contains(type))
-            return true;
-    }
-    const auto& offsets = source_->face_vertices_offset_;
-    for (size_t id = 1; id < offsets.size(); ++id) {
-        if (!hidden_face_types_.contains(MeshData::faceCellType(offsets[id] - offsets[id - 1]))
-            && !std::binary_search(hidden_face_ids_.begin(), hidden_face_ids_.end(), static_cast<vtkIdType>(id - 1)))
-            return true;
-    }
-    return false;
-}
-
 void MeshPipelineData::setCellTypeVisibility(int dimension, int type, bool visible)
 {
     assertOwnerThread();
@@ -383,9 +378,8 @@ void MeshPipelineData::setCellTypeVisibility(int dimension, int type, bool visib
         set_type(type);
     else if (source_) {
         if (dimension == 2) {
-            const auto& offsets = source_->face_vertices_offset_;
-            for (size_t id = 1; id < offsets.size(); ++id)
-                set_type(MeshData::faceCellType(offsets[id] - offsets[id - 1]));
+            for (vtkIdType id = 0; id < face_data_->GetNumberOfCells(); ++id)
+                set_type(treeFaceType(*face_data_, id));
         } else {
             for (auto cell_type : source_->solid_types_)
                 set_type(cell_type);
@@ -400,11 +394,6 @@ void MeshPipelineData::showAllCellTypes()
     dirty_ |= !hidden_face_types_.empty() || !hidden_solid_types_.empty();
     hidden_face_types_.clear();
     hidden_solid_types_.clear();
-}
-
-const std::set<int>& MeshPipelineData::hiddenCellTypes(int dimension) const
-{
-    return dimension == 2 ? hidden_face_types_ : hidden_solid_types_;
 }
 
 void MeshPipelineData::hideFaces(const std::vector<vtkIdType>& face_ids)
@@ -478,44 +467,16 @@ bool MeshPipelineData::reverseVisibility()
     assertOwnerThread();
     if (!visible_) {
         showAllFaces();
-        showAllCellTypes();
         visible_ = true;
-    } else if (!source_ || (hidden_face_ids_.empty() && hidden_face_types_.empty() && hidden_solid_types_.empty())) {
+    } else if (hidden_face_ids_.empty()) {
         visible_ = false;
-    } else {
-        // 面的有效隐藏是类型过滤与人工隐藏的并集，反转必须对这个并集取补集。
-        // 完全隐藏的类型用类型开关表达，其余仅保留局部隐藏 ID，避免两层状态重叠。
-        if (!hidden_face_ids_.empty() || !hidden_face_types_.empty()) {
-            std::vector<vtkIdType> reversed;
-            std::set<int> all_types, visible_types;
-            const auto& offsets = source_->face_vertices_offset_;
-            for (size_t id = 1; id < offsets.size(); ++id) {
-                const int type = MeshData::faceCellType(offsets[id] - offsets[id - 1]);
-                const auto face_id = static_cast<vtkIdType>(id - 1);
-                all_types.insert(type);
-                if (hidden_face_types_.contains(type)
-                    || std::binary_search(hidden_face_ids_.begin(), hidden_face_ids_.end(), face_id))
-                    visible_types.insert(type);
-                else
-                    reversed.push_back(face_id);
-            }
-            hidden_face_types_ = std::move(all_types);
-            for (int type : visible_types)
-                hidden_face_types_.erase(type);
-            std::erase_if(reversed, [&](vtkIdType id) {
-                return hidden_face_types_.contains(MeshData::faceCellType(offsets[id + 1] - offsets[id]));
-            });
-            hidden_face_ids_ = std::move(reversed);
+    } else if (face_data_) {
+        std::vector<vtkIdType> reversed;
+        for (vtkIdType id = 0; id < face_data_->GetNumberOfCells(); ++id) {
+            if (!std::binary_search(hidden_face_ids_.begin(), hidden_face_ids_.end(), id))
+                reversed.push_back(id);
         }
-        // 体类型只在已有局部体过滤时反转，沿用局部面操作不改变其他维度的规则。
-        if (!hidden_solid_types_.empty()) {
-            std::set<int> reversed;
-            for (auto type : source_->solid_types_) {
-                if (!hidden_solid_types_.contains(type))
-                    reversed.insert(type);
-            }
-            hidden_solid_types_ = std::move(reversed);
-        }
+        hidden_face_ids_ = std::move(reversed);
         dirty_ = true;
     }
     return visible_;
@@ -645,12 +606,11 @@ void MeshPipelineData::rebuildOutputs()
             hidden_ids->InsertNextValue(id);
     } else if (!hidden_face_ids_.empty() || !hidden_face_types_.empty()) {
         auto* original_ids = vtkIdTypeArray::SafeDownCast(range_faces->GetCellData()->GetArray("PrecessFaceIds"));
-        const auto& offsets = source_->face_vertices_offset_;
         // 范围筛选会压缩下标；人工隐藏和类型隐藏均按原始面身份判断。
         for (vtkIdType id = 0; id < range_faces->GetNumberOfCells(); ++id) {
             const auto original_id = original_ids ? original_ids->GetValue(id) : id;
             if (std::binary_search(hidden_face_ids_.begin(), hidden_face_ids_.end(), original_id)
-                || hidden_face_types_.contains(MeshData::faceCellType(offsets[original_id + 1] - offsets[original_id])))
+                || (!hidden_face_types_.empty() && hidden_face_types_.contains(treeFaceType(*face_data_, original_id))))
                 hidden_ids->InsertNextValue(id);
         }
     }

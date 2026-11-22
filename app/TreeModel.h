@@ -88,8 +88,8 @@ public:
     Q_INVOKABLE QModelIndex findIndexByNodeId(int nodeId, int depth) const;
     //! @brief 向查询中的全部模型发显隐请求，不依赖展示树刷新或提前修改展示副本。
     Q_INVOKABLE void requestAllVisibility(bool visible);
-    /** @brief 模型通知使指定组件的类型统计缓存失效；负值使全部缓存失效。 */
-    Q_INVOKABLE void invalidateMeshCellTypeCounts(Index component_id = -1);
+    /** @brief 模型通知使指定组件的类型统计缓存失效。 */
+    Q_INVOKABLE void invalidateMeshCellTypeCounts(Index component_id);
 
     /**
      * @brief 接收 GUI 管线回传的完整组件显隐结果（不是用户显隐命令）
@@ -142,10 +142,12 @@ private:
         int component_count = 0;
         QVector<ComponentNodeInfo> components;
     };
-    //! @brief GUI 管线回传的组件子类型总开关。
+    //! @brief GUI 管线回传的组件总开关与类型过滤。
     struct SubVisibility {
         bool mesh = true;
         bool geometry = true;
+        std::set<int> hidden_faces;
+        std::set<int> hidden_solids;
     };
 
     static int meshChildCount(const MeshNodeInfo& info, TreeNode::NodeType type);
@@ -160,7 +162,7 @@ private:
     int visibilityState(const TreeNode* node) const;
     /** @brief 只通知祖先节点，不重复发送已单独处理的子树。 */
     void notifyAncestors(TreeNode* node);
-    SubVisibility subVisibility(Index component_id) const;
+    const SubVisibility& subVisibility(Index component_id) const;
 
     /** @brief 为本轮对账准备模型及组件数据，复用按通知失效的类型统计缓存。 */
     ModelNodeInfo queryModel(Index model_id);
@@ -203,9 +205,8 @@ private:
     QTimer* refresh_timer_ = nullptr;
     bool refresh_pending_ = false;
     bool refreshing_ = false;
-    //! @brief GUI 管线回传的子类型总开关；缺省为可见，对象树不写用户设置。
+    //! @brief GUI 管线回传的显隐结果；缺省为可见。
     std::unordered_map<Index, SubVisibility> sub_visibility_;
-    std::map<Index, std::pair<std::set<int>, std::set<int>>> hidden_cell_types_; //> 管线回传的隐藏面、体类型
     std::map<Index, QVariantMap> mesh_cell_type_counts_; //> 仅在类型统计缓存缺失时扫描单元
     //! @brief 渲染回传的组件节点查找缓存；仅用于显隐同步，不参与结构权威。
     std::unordered_map<Index, TreeNode*> component_lookup_;

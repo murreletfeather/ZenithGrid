@@ -78,12 +78,8 @@ public:
     void setCellTypeVisibility(int dimension, int type, bool visible);
     /** @brief 恢复所有单元类型，不改变手动面隐藏集合。 */
     void showAllCellTypes();
-    /** @brief 查询隐藏类型，供界面同步与同组件网格更新时沿用。 */
-    const std::set<int>& hiddenCellTypes(int dimension) const;
     /** @brief 查询数据侧整体网格开关。 */
     bool isVisibilityEnabled() const { return visible_; }
-    /** @brief 判断开关、类型过滤和人工隐藏之后是否仍有可见单元，不计裁剪与渲染样式。 */
-    bool isVisible() const;
     /** @brief 隐藏有效的原始面 ID，累积并去重。 */
     void hideFaces(const std::vector<vtkIdType>& face_ids);
     /** @brief 恢复指定原始面；整体关闭时仅显示指定面。 */
@@ -92,7 +88,7 @@ public:
     void isolateFaces(const std::vector<vtkIdType>& face_ids);
     /** @brief 恢复全部人工隐藏面并结束面隔离。 */
     void showAllFaces();
-    /** @brief 反转局部面/体过滤；整体关闭时恢复全部单元，保留裁剪并返回整体开关。 */
+    /** @brief 反转网格总开关或手动隐藏的面，保留类型过滤和裁剪，返回网格总开关。 */
     bool reverseVisibility();
     /** @brief 复制调用线程中的裁剪平面参数，nullptr 表示停用。 */
     void setClipPlane(vtkPlane* plane);

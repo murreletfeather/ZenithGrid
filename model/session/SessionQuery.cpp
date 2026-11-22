@@ -17,6 +17,7 @@
 #include <map>
 #include <numeric>
 #include <utility>
+#include <vtkCellType.h>
 
 namespace session {
 namespace {
@@ -289,9 +290,17 @@ MeshCellTypeCounts SessionQuery::meshCellTypeCounts(Index component_id) const
         return counts;
 
     const MeshData& md = *comp->mesh;
-    // 面只保留线性连接表，按角点数分类，与渲染过滤使用同一规则。
-    for (std::size_t id = 1; id < md.face_vertices_offset_.size(); ++id)
-        ++counts.face_type_counts[MeshData::faceCellType(md.face_vertices_offset_[id] - md.face_vertices_offset_[id - 1])];
+    // 面表中的每条记录都计入 2D，不足三个点的记录在树中显示为“其他”。
+    const auto& offsets = md.face_vertices_offset_;
+    for (std::size_t id = 1; id < offsets.size(); ++id) {
+        const auto corners = offsets[id] - offsets[id - 1];
+        if (corners == 3)
+            ++counts.face_type_counts[VTK_TRIANGLE];
+        else if (corners == 4)
+            ++counts.face_type_counts[VTK_QUAD];
+        else
+            ++counts.face_type_counts[corners > 4 ? VTK_POLYGON : VTK_EMPTY_CELL];
+    }
     // 体沿用存储类型，不进行质量计算中的折叠单元识别。
     for (auto type : md.solid_types_)
         ++counts.solid_type_counts[type];
