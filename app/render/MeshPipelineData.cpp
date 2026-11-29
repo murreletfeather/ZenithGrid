@@ -30,6 +30,12 @@
 namespace {
 std::atomic_uint64_t next_mesh_generation { 0 };
 
+/** @brief 读取原始面的 VTK 类型；VTK 将不足三个点的 Polys 也报告为多边形。 */
+int treeFaceType(vtkPolyData& faces, vtkIdType id)
+{
+    return faces.GetPolys()->GetCellSize(id) < 3 ? VTK_EMPTY_CELL : faces.GetCellType(id);
+}
+
 /** @brief 只复制数据集包装；坐标、属性和连通性数组在发布后只读共享。 */
 vtkSmartPointer<vtkPolyData> publishPolyData(vtkPolyData* input)
 {
@@ -264,6 +270,15 @@ void MeshPipelineData::loadModelData(const MeshDataVtk& data)
         // face poly data
         face_poly->SetPoints(points_);
         face_poly->SetPolys(poly_data);
+        // 不足三个点的记录保留原始面 ID，但不参与面绘制或中心箭头的生成。
+        vtkUnsignedCharArray* ghosts = nullptr;
+        for (size_t i = 1; i < vtk_offsets.size(); ++i) {
+            if (vtk_offsets[i] - vtk_offsets[i - 1] < 3) {
+                if (!ghosts)
+                    ghosts = face_poly->AllocateCellGhostArray();
+                ghosts->SetValue(i - 1, vtkDataSetAttributes::HIDDENCELL);
+            }
+        }
 
         face_poly->GetPointData()->AddArray(original_point_ids_.GetPointer());
 
@@ -344,6 +359,46 @@ void MeshPipelineData::setVisibility(bool visible)
 {
     assertOwnerThread();
     visible_ = visible;
+}
+
+void MeshPipelineData::setCellTypeVisibility(int dimension, int type, bool visible)
+{
+    assertOwnerThread();
+    if (dimension == 1 && type == -1) {
+        edges_visible_ = visible;
+        return;
+    }
+    if ((dimension != 2 && dimension != 3) || type < -1 || type > 255)
+        return;
+    auto& hidden = dimension == 2 ? hidden_face_types_ : hidden_solid_types_;
+    const auto old_hidden = hidden;
+    const auto set_type = [&](int cell_type) {
+        if (visible)
+            hidden.erase(cell_type);
+        else
+            hidden.insert(cell_type);
+    };
+    if (type >= 0)
+        set_type(type);
+    else if (source_) {
+        if (dimension == 2) {
+            for (vtkIdType id = 0; id < face_data_->GetNumberOfCells(); ++id)
+                set_type(treeFaceType(*face_data_, id));
+        } else {
+            for (auto cell_type : source_->solid_types_)
+                set_type(cell_type);
+        }
+    }
+    dirty_ |= hidden != old_hidden;
+}
+
+void MeshPipelineData::showAllCellTypes()
+{
+    assertOwnerThread();
+    edges_visible_ = true;
+    dirty_ |= !hidden_face_types_.empty() || !hidden_solid_types_.empty();
+    hidden_face_types_.clear();
+    hidden_solid_types_.clear();
 }
 
 void MeshPipelineData::hideFaces(const std::vector<vtkIdType>& face_ids)
@@ -550,16 +605,17 @@ void MeshPipelineData::rebuildOutputs()
     }
     vtkNew<FaceHideFilter> hider;
     vtkNew<vtkIdTypeArray> hidden_ids;
-    // 未压缩的面直接沿用原始隐藏 ID，避免原有显隐和裁剪路径扫描全部面。
-    if (range_faces == face_data_) {
+    // 未压缩且没有类型过滤时，保留 develop 的人工隐藏快速路径。
+    if (range_faces == face_data_ && hidden_face_types_.empty()) {
         for (auto id : hidden_face_ids_)
             hidden_ids->InsertNextValue(id);
-    } else if (!hidden_face_ids_.empty()) {
+    } else if (!hidden_face_ids_.empty() || !hidden_face_types_.empty()) {
         auto* original_ids = vtkIdTypeArray::SafeDownCast(range_faces->GetCellData()->GetArray("PrecessFaceIds"));
-        // 仅在面筛选压缩下标且存在人工隐藏时，按原始身份重映射。
+        // 范围筛选会压缩下标；人工隐藏和类型隐藏均按原始面身份判断。
         for (vtkIdType id = 0; id < range_faces->GetNumberOfCells(); ++id) {
             const auto original_id = original_ids ? original_ids->GetValue(id) : id;
-            if (std::binary_search(hidden_face_ids_.begin(), hidden_face_ids_.end(), original_id))
+            if (std::binary_search(hidden_face_ids_.begin(), hidden_face_ids_.end(), original_id)
+                || (!hidden_face_types_.empty() && hidden_face_types_.contains(treeFaceType(*face_data_, original_id))))
                 hidden_ids->InsertNextValue(id);
         }
     }
@@ -574,8 +630,30 @@ void MeshPipelineData::rebuildOutputs()
     vtkNew<vtkExtractPolyDataGeometry> edge_clipper;
     vtkNew<vtkExtractGeometry> solid_clipper;
     vtkPolyData* faces = hider->GetOutput();
+    // 同一类型规则用于原始体和范围筛选结果，不能用原始下标索引压缩后的单元。
+    const auto filter_solid_types = [this](vtkUnstructuredGrid* input) {
+        vtkSmartPointer<vtkUnstructuredGrid> output = input;
+        if (!hidden_solid_types_.empty()) {
+            std::vector<vtkIdType> kept_ids;
+            for (vtkIdType id = 0; id < input->GetNumberOfCells(); ++id) {
+                if (!hidden_solid_types_.contains(input->GetCellType(id)))
+                    kept_ids.push_back(id);
+            }
+            vtkNew<vtkExtractCells> filter;
+            filter->SetInputData(input);
+            filter->SetCellIds(kept_ids.data(), static_cast<vtkIdType>(kept_ids.size()));
+            filter->AssumeSortedAndUniqueIdsOn();
+            // 沿用输入携带的原始体 ID，不覆盖为筛选后的局部下标。
+            filter->PassThroughCellIdsOff();
+            filter->Update();
+            output = filter->GetOutput();
+        }
+        return output;
+    };
+    const auto typed_solids = filter_solid_types(solid_data_);
+    const auto visible_solids = range_solids == solid_data_ ? typed_solids : filter_solid_types(range_solids);
     vtkPolyData* edges = range_edges;
-    vtkUnstructuredGrid* solids = range_solids;
+    vtkUnstructuredGrid* solids = visible_solids;
     if (clip_.enabled) {
         face_clipper->SetInputData(faces);
         face_clipper->SetImplicitFunction(plane);
@@ -593,15 +671,15 @@ void MeshPipelineData::rebuildOutputs()
     vtkNew<vtkGeometryFilter> surface;
     surface->SetInputData(solids);
     surface->Update();
-    // 内部线框始终来自完整原始体，与裁剪及面隐藏无关；同一源数据只提取一次。
-    // 复用已发布的只读输出，源网格重新加载（含坐标/属性更新）后才重新提边。
+    // 内部线框按体类型过滤，仍保持不受裁剪及人工面隐藏影响的既有语义。
+    // 复用已发布的只读输出；仅源数据或体类型过滤改变时重新提边。
     vtkSmartPointer<vtkPolyData> internal_edges;
-    if (prepared_ && prepared_->source == source_) {
+    if (prepared_ && prepared_->source == source_ && prepared_->hidden_solid_types == hidden_solid_types_) {
         internal_edges = prepared_->solid_internal_edges;
     } else {
         vtkNew<vtkExtractEdges> extractor;
-        extractor->SetInputData(solid_data_);
-        // 线框沿用组件点身份，无需按坐标合并；保留原点编号也能避免大体网格的空间查找瓶颈。
+        extractor->SetInputData(typed_solids);
+        // 保留输入点集及身份数组，不按坐标合并；拾取时经身份数组还原组件点 ID。
         extractor->UseAllPointsOn();
         extractor->Update();
         internal_edges = publishPolyData(extractor->GetOutput());
@@ -609,6 +687,8 @@ void MeshPipelineData::rebuildOutputs()
 
     prepared_ = std::make_shared<MeshDataSnapshot>();
     prepared_->source = source_;
+    prepared_->hidden_face_types = hidden_face_types_;
+    prepared_->hidden_solid_types = hidden_solid_types_;
     prepared_->model_data = model_data_;
     prepared_->original_faces = publishPolyData(face_data_);
     prepared_->original_edges = publishPolyData(edge_data_);
@@ -635,6 +715,7 @@ std::shared_ptr<const MeshDataSnapshot> MeshPipelineData::createSnapshot()
     snapshot->generation = generation_;
     snapshot->revision = ++revision_;
     snapshot->visible = visible_;
+    snapshot->edges_visible = edges_visible_;
     snapshot->clip = clip_;
     snapshot->scalar_config = scalar_config_;
     return snapshot;

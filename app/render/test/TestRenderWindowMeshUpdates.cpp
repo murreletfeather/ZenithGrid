@@ -14,8 +14,10 @@
 #include <QQuickRenderControl>
 #include <QQuickWindow>
 #include <QTemporaryDir>
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <vtkActor.h>
+#include <vtkPolyData.h>
 #include <vtkPolyDataMapper.h>
 #include <vtkTexture.h>
 
@@ -104,12 +106,37 @@ TEST_CASE("Mesh reload preserves non-scalar rendering and explicit scalar cancel
     CHECK(attributes.getFaceActor()->GetTexture() == texture.GetPointer());
 
     // 向量策略同样不能因缺少标量配置而被取消。
-    REQUIRE(viewport.item.setAttriMode(7, "f_normal_3", static_cast<int>(Mode::VECTOR), { }));
+    REQUIRE(viewport.item.setAttriMode(7, "f_normal_3", static_cast<int>(Mode::VECTOR), { { "glyph_scale", 2.5 } }));
     viewport.flush();
     REQUIRE(attributes.getGlyph3DActor()->GetVisibility());
+    auto* glyph_mapper = attributes.getGlyph3DMapper();
+    glyph_mapper->Update();
+    const auto all_glyph_points = glyph_mapper->GetInput()->GetNumberOfPoints();
+    REQUIRE(all_glyph_points > 0);
+    // 三个三角形先隐藏。重载前后的第一份箭头输出都只含两个四边形。
+    viewport.item.setMeshCellVisibility(7, 2, VTK_TRIANGLE, false);
+    viewport.flush();
+    glyph_mapper->Update();
+    REQUIRE(glyph_mapper->GetInput()->GetNumberOfPoints() * 5 == all_glyph_points * 2);
+    const double old_min_x = glyph_mapper->GetInput()->GetBounds()[0];
+    for (auto& point : mesh.vertex_positions_)
+        point[0] += 10.0;
     viewport.item.loadMeshData(7, MakeMeshDataVtk(mesh));
     viewport.flush();
     CHECK(attributes.getGlyph3DActor()->GetVisibility());
+    glyph_mapper->Update();
+    CHECK(glyph_mapper->GetInput()->GetNumberOfPoints() * 5 == all_glyph_points * 2);
+    CHECK(glyph_mapper->GetInput()->GetBounds()[0] == Catch::Approx(old_min_x + 10.0));
+    // 四边形 0 的单位向量朝 +Z，箭头高度验证重载也保留了用户指定的缩放。
+    CHECK(glyph_mapper->GetInput()->GetBounds()[5] == Catch::Approx(2.5));
+    viewport.item.setMeshCellVisibility(7, 2, -1, false);
+    viewport.flush();
+    glyph_mapper->Update();
+    CHECK(glyph_mapper->GetInput()->GetNumberOfPoints() == 0);
+    viewport.item.setMeshCellVisibility(7, 2, -1, true);
+    viewport.flush();
+    glyph_mapper->Update();
+    CHECK(glyph_mapper->GetInput()->GetNumberOfPoints() == all_glyph_points);
     viewport.item.cancelComponentAttri(7);
     viewport.flush();
     CHECK_FALSE(attributes.getGlyph3DActor()->GetVisibility());

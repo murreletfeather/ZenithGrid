@@ -101,6 +101,8 @@ QML_ELEMENT // Qt6+: 导出为 QML 可用类型（Qt5 请使用 qmlRegisterType�
     //! @brief 模型内组件摘要；has_mesh/has_geometry 表示对象存在，不要求内容或 rootShape 非空
     Q_INVOKABLE QVariantList getComponentsSummary(Index model_id) const;
     Q_INVOKABLE QVariantMap getMeshSummary(Index component_id) const;
+    /** @brief 显式统计原始面、体类型；返回 face_types/solid_types 列表，无网格时列表为空。 */
+    QVariantMap getMeshCellTypeCounts(Index component_id) const;
     Q_INVOKABLE QVariantMap getGeometrySummary(Index component_id) const;
 
 private:

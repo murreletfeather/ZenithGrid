@@ -5,6 +5,7 @@
 #include "renderStrategy/AttributeCommon.h"
 #include "renderStrategy/IAttributeRenderStrategy.h"
 #include <optional>
+#include <string>
 #include <unordered_map>
 #include <vector>
 #include <vtkActor.h>

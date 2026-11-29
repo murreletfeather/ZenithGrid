@@ -31,6 +31,9 @@ Pane {
             else if (nodeType === objectTree._nodeTypeGeometry)
                 viewport.setGeometryVisibility(objectId, visible)
         }
+        onMeshCellVisibilityRequested: (componentId, dimension, cellType, visible) => {
+            App.registry.renderWindow.setMeshCellVisibility(componentId, dimension, cellType, visible)
+        }
     }
 
     // 选择 Model 时默认关联其第一个 Component，二者共同组成当前操作目标。
@@ -191,10 +194,13 @@ Pane {
         }
 
         function onModelChanged(modelId) {
+            for (const component of QModelManager.query.getComponentsSummary(modelId))
+                treeModel.invalidateMeshCellTypeCounts(component.component_id)
             treeModel.requestRefresh()
         }
 
         function onComponentRemoved(componentId) {
+            treeModel.invalidateMeshCellTypeCounts(componentId)
             // 活动对象失效时清理；行选择由树结构更新负责。
             if (App.selection.activeComponentId === componentId)
                 objectTree.clearActiveTarget()
@@ -202,6 +208,7 @@ Pane {
         }
 
         function onComponentChanged(componentId) {
+            treeModel.invalidateMeshCellTypeCounts(componentId)
             treeModel.requestRefresh()
         }
     }

@@ -726,8 +726,8 @@ Page {
                     App.selection.selectionUpdated(myItem.selectedIDs)
             }
 
-            onComponentVisibilityChanged: function(componentId, meshVisible, geometryVisible) {
-                App.registry.treeModel.syncComponentVisibility(componentId, meshVisible, geometryVisible)
+            onComponentVisibilityChanged: function(componentId, meshVisible, geometryVisible, hiddenFaces, hiddenSolids, edgesVisible) {
+                App.registry.treeModel.syncComponentVisibility(componentId, meshVisible, geometryVisible, hiddenFaces, hiddenSolids, edgesVisible)
             }
 
             Component.onCompleted: {

@@ -655,6 +655,7 @@ void QRenderWindow::applyFaceOperation(FaceOperation operation, const std::vecto
             if (pipeline->generation() == 0)
                 continue;
             pipeline->showAllFaces();
+            pipeline->showAllCellTypes();
             pipeline->setVisibility(true);
             notifications.push_back(id);
             publish_mesh(id);
@@ -781,28 +782,41 @@ void QRenderWindow::applyMeshVisibility(Index component_id, bool visibility)
     if (!pipeline)
         pipeline = std::make_unique<MeshPipelineData>();
     pipeline->setVisibility(visibility);
-    if (visibility)
+    if (visibility) {
         pipeline->showAllFaces();
-    // 未加载时只保存 GUI 意图，由首次有效快照携带，避免旧的无版本命令覆盖新状态。
-    if (pipeline->generation() != 0) {
-        const auto previous = mesh_snapshots_.at(component_id);
-        const auto snapshot = prepareMeshSnapshot(component_id);
-        // 仅恢复导致面输出重建时清理旧下标，普通显隐切换保留有效选择。
-        const bool faces_changed = previous->visible_faces != snapshot->visible_faces;
-        dispatch_async([component_id, visibility, snapshot, faces_changed,
-                           revision = selection_revision_, this](vtkRenderWindow*, vtkUserData user_data) {
-            auto* vtk = Data::SafeDownCast(user_data);
-            if (faces_changed) {
-                render_selection_revision_ = revision;
-                select_manager_->clearSelection();
-            }
-            vtk->mesh_actor_manager_->loadMesh(component_id, snapshot, vtk->renderer_);
-            select_manager_->setMeshHighlightVisible(component_id, visibility);
-            select_manager_->refreshComponentHighlight();
-            if (faces_changed)
-                publishSelection();
-        });
+        pipeline->showAllCellTypes();
     }
+    // 未加载时只保存 GUI 意图，由首次有效快照携带。
+    if (pipeline->generation() != 0)
+        publishMeshVisibilityUpdate(component_id);
+}
+
+void QRenderWindow::publishMeshVisibilityUpdate(Index component_id)
+{
+    const auto previous = mesh_snapshots_.at(component_id);
+    const auto snapshot = mesh_pipeline_data_.at(component_id)->createSnapshot();
+    const bool outputs_changed = snapshot->mesh_outputs_rebuilt || snapshot->edges_visible != previous->edges_visible;
+    if (!outputs_changed && snapshot->visible == previous->visible)
+        return;
+
+    mesh_snapshots_[component_id] = snapshot;
+    // 拾取输出改变时立即丢弃 GUI 侧选区；总开关切换保留有效下标。
+    if (outputs_changed) {
+        selected_faces_.clear();
+        selected_face_generations_.clear();
+    }
+    dispatch_async([component_id, snapshot, outputs_changed, revision = selection_revision_, this](vtkRenderWindow*, vtkUserData user_data) {
+        auto* vtk = Data::SafeDownCast(user_data);
+        if (outputs_changed) {
+            render_selection_revision_ = revision;
+            select_manager_->clearSelection();
+        }
+        vtk->mesh_actor_manager_->loadMesh(component_id, snapshot, vtk->renderer_);
+        select_manager_->setMeshHighlightVisible(component_id, snapshot->visible);
+        select_manager_->refreshComponentHighlight();
+        if (outputs_changed)
+            publishSelection();
+    });
 }
 
 void QRenderWindow::setGeometryVisibility(Index component_id, bool visibility)
@@ -873,12 +887,37 @@ void QRenderWindow::publishSelection()
 
 void QRenderWindow::publishComponentVisibility(Index component_id)
 {
-    const auto pipeline = mesh_pipeline_data_.find(component_id);
-    const bool mesh_visible = pipeline != mesh_pipeline_data_.end() && pipeline->second->generation() != 0
-        && pipeline->second->isVisibilityEnabled();
+    const auto mesh = mesh_snapshots_.find(component_id);
     const auto geometry = geometry_visibility_.find(component_id);
-    emit componentVisibilityChanged(component_id, mesh_visible,
-        geometry != geometry_visibility_.end() && geometry->second);
+    QVariantList hidden_faces, hidden_solids;
+    if (mesh != mesh_snapshots_.end()) {
+        for (int type : mesh->second->hidden_face_types)
+            hidden_faces.push_back(type);
+        for (int type : mesh->second->hidden_solid_types)
+            hidden_solids.push_back(type);
+    }
+    emit componentVisibilityChanged(component_id, mesh != mesh_snapshots_.end() && mesh->second->visible,
+        geometry != geometry_visibility_.end() && geometry->second, hidden_faces, hidden_solids,
+        mesh != mesh_snapshots_.end() && mesh->second->edges_visible);
+}
+
+void QRenderWindow::setMeshCellVisibility(Index component_id, int dimension, int cell_type, bool visible)
+{
+    const auto found = mesh_pipeline_data_.find(component_id);
+    if (found == mesh_pipeline_data_.end() || found->second->generation() == 0
+        || dimension < 1 || dimension > 3 || cell_type < -1 || cell_type > 255 || (dimension == 1 && cell_type != -1))
+        return;
+    auto& pipeline = *found->second;
+    // 从整体隐藏状态打开子节点时，只恢复指定范围，不能顺带显示其他类型。
+    if (visible && !pipeline.isVisibilityEnabled()) {
+        for (int dim = 1; dim <= 3; ++dim)
+            pipeline.setCellTypeVisibility(dim, -1, false);
+    }
+    pipeline.setCellTypeVisibility(dimension, cell_type, visible);
+    if (visible)
+        pipeline.setVisibility(true);
+    publishMeshVisibilityUpdate(component_id);
+    publishComponentVisibility(component_id);
 }
 
 void QRenderWindow::setModelQuery(QModelQuery* query)

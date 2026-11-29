@@ -14,6 +14,7 @@
 #include "SurfacePrecision.h"
 #include <QQuickVTKItem.h>
 #include <QVTKRenderWindowAdapter.h>
+#include <QVariantList>
 #include <unordered_map>
 
 #include <QtQml/QQmlApplicationEngine>
@@ -130,8 +131,10 @@ public:
      */
     Q_INVOKABLE void setVisibility(Index model_id, bool visibility);
     Q_INVOKABLE void setComponentVisibility(Index component_id, bool visibility);
-    /** @brief 设置网格显隐；显示时恢复人工隐藏面和面隔离，保留几何及裁剪。 */
+    /** @brief 设置网格显隐；显示时恢复类型过滤、人工隐藏面和面隔离，保留几何及裁剪。 */
     Q_INVOKABLE void setMeshVisibility(Index component_id, bool visibility);
+    /** @brief 切换单元类型或整个维度（cell_type=-1），保留裁剪与人工隐藏面。 */
+    Q_INVOKABLE void setMeshCellVisibility(Index component_id, int dimension, int cell_type, bool visible);
     Q_INVOKABLE void setGeometryVisibility(Index component_id, bool visibility);
 
     Q_INVOKABLE void setGeometryStyle(int style);
@@ -259,8 +262,9 @@ signals:
     void rightClicked();
     /** @brief 原始属性数据变化，携带组件身份供界面仅刷新对应的元信息和分布。 */
     void scalarRangeChanged(Index component_id);
-    /** @brief 在 GUI 决定显隐后同步通知对象树，渲染线程只安装结果。 */
-    void componentVisibilityChanged(Index component_id, bool mesh_visible, bool geometry_visible);
+    /** @brief 一次回传 GUI 决定的总开关及类型过滤，渲染线程只安装结果。 */
+    void componentVisibilityChanged(Index component_id, bool mesh_visible, bool geometry_visible,
+        const QVariantList& hidden_faces, const QVariantList& hidden_solids, bool edges_visible);
 
 protected:
     void itemChange(ItemChange change, const ItemChangeData& value) override;
@@ -310,6 +314,8 @@ private:
     void publishSelection();
     //! @brief 只应用网格/几何显隐，不触发回传；由组件级操作合并后统一通知。
     void applyMeshVisibility(Index component_id, bool visibility);
+    /** @brief 发布整体或类型显隐结果；仅网格输出变化时清理旧拾取。 */
+    void publishMeshVisibilityUpdate(Index component_id);
     void applyGeometryVisibility(Index component_id, bool visibility);
     /** @brief 在 GUI 线程发布当前显隐结果，对象树只接收最新状态。 */
     void publishComponentVisibility(Index component_id);
