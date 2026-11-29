@@ -58,11 +58,13 @@ TreeNode* findChildOfType(TreeNode* parent, TreeNode::NodeType type)
 struct ChildTypeName {
     TreeNode::NodeType type;
     const char* name;
+    int dimension = 0;
 };
 
 constexpr ChildTypeName kMeshChildren[] = {
-    { TreeNode::NodeType::D2, "2D" },
-    { TreeNode::NodeType::D3, "3D" },
+    { TreeNode::NodeType::D1, "1D（独立边）", 1 },
+    { TreeNode::NodeType::D2, "2D", 2 },
+    { TreeNode::NodeType::D3, "3D", 3 },
 };
 
 constexpr ChildTypeName kGeometryChildren[] = {
@@ -157,9 +159,7 @@ QVariant TreeModel::data(const QModelIndex& index, int role) const
             || node->nodeType == TreeNode::NodeType::Component
             || node->nodeType == TreeNode::NodeType::Mesh
             || node->nodeType == TreeNode::NodeType::Geometry
-            || node->nodeType == TreeNode::NodeType::D2
-            || node->nodeType == TreeNode::NodeType::D3
-            || node->nodeType == TreeNode::NodeType::CellType;
+            || node->dimension > 0;
 
     case ComponentIdRole: {
         TreeNode* cur = node;
@@ -232,6 +232,8 @@ void TreeModel::requestRefresh()
 int TreeModel::meshChildCount(const MeshNodeInfo& info, TreeNode::NodeType type)
 {
     switch (type) {
+    case TreeNode::NodeType::D1:
+        return info.edge_count;
     case TreeNode::NodeType::D2:
         return info.face_count;
     case TreeNode::NodeType::D3:
@@ -305,10 +307,9 @@ TreeModel::ModelNodeInfo TreeModel::queryModel(Index model_id)
 
 TreeNode* TreeModel::buildMeshNode(const MeshNodeInfo& info)
 {
-    auto* node = new TreeNode("Mesh", QString::number(info.face_count + info.solid_count));
+    auto* node = new TreeNode("Mesh", QString::number(info.edge_count + info.face_count + info.solid_count));
     node->nodeId = next_fake_id_--;
     node->nodeType = TreeNode::NodeType::Mesh;
-    node->hasIndependentEdges = info.edge_count > 0;
 
     for (const ChildTypeName& spec : kMeshChildren) {
         const int count = meshChildCount(info, spec.type);
@@ -317,7 +318,9 @@ TreeNode* TreeModel::buildMeshNode(const MeshNodeInfo& info)
         auto* child = new TreeNode(spec.name, QString::number(count), node);
         child->nodeId = next_fake_id_--;
         child->nodeType = spec.type;
-        child->dimension = spec.type == TreeNode::NodeType::D2 ? 2 : 3;
+        child->dimension = spec.dimension;
+        if (spec.dimension < 2)
+            continue;
         // 尚未挂入模型的子树直接构造，整棵子树插入前统一应用已回传的过滤状态。
         const auto& types = child->dimension == 2 ? info.face_types : info.solid_types;
         for (const auto& value : types) {
@@ -423,6 +426,8 @@ bool TreeModel::syncSubNodes(TreeNode* node, bool notify)
             visible = sub.mesh;
         else if (child->nodeType == TreeNode::NodeType::Geometry)
             visible = sub.geometry;
+        else if (child->dimension == 1)
+            visible = node->isVisible && sub.edges;
         else if (child->nodeType == TreeNode::NodeType::CellType)
             visible = node->isVisible && !isCellTypeHidden(component_id, child->dimension, child->cellType);
         if (child->isVisible != visible) {
@@ -471,11 +476,6 @@ int TreeModel::visibilityState(const TreeNode* node) const
         const int state = visibilityState(child);
         any_visible = any_visible || state != Qt::Unchecked;
         all_visible = all_visible && state == Qt::Checked;
-    }
-    // 独立线不属于 2D/3D 类型组，仍由 Mesh 总开关控制并参与父级三态。
-    if (node->hasIndependentEdges) {
-        any_visible = any_visible || node->isVisible;
-        all_visible = all_visible && node->isVisible;
     }
     return all_visible ? Qt::Checked : any_visible ? Qt::PartiallyChecked
                                                    : Qt::Unchecked;
@@ -766,8 +766,7 @@ void TreeModel::syncCountChildren(TreeNode* node, std::span<const CountChildSpec
             created->nodeId = next_fake_id_--;
             created->nodeType = spec.type;
             created->isVisible = node->isVisible;
-            if (spec.type == TreeNode::NodeType::D2 || spec.type == TreeNode::NodeType::D3)
-                created->dimension = spec.type == TreeNode::NodeType::D2 ? 2 : 3;
+            created->dimension = spec.dimension;
             insertChildNode(node, target_row, created);
         } else {
             const int row = node->children.indexOf(child);
@@ -786,8 +785,7 @@ void TreeModel::syncCountChildren(TreeNode* node, std::span<const CountChildSpec
 void TreeModel::syncMeshNode(TreeNode* node, const MeshNodeInfo& info)
 {
     const int old_visibility = visibilityState(node);
-    node->hasIndependentEdges = info.edge_count > 0;
-    const QString number = QString::number(info.face_count + info.solid_count);
+    const QString number = QString::number(info.edge_count + info.face_count + info.solid_count);
     if (node->number != number) {
         node->number = number;
         notifyNodeData(node, { NumberRole });
@@ -796,10 +794,12 @@ void TreeModel::syncMeshNode(TreeNode* node, const MeshNodeInfo& info)
     std::array<CountChildSpec, std::size(kMeshChildren)> specs;
     for (std::size_t i = 0; i < std::size(kMeshChildren); ++i) {
         specs[i] = { kMeshChildren[i].type, kMeshChildren[i].name,
-            meshChildCount(info, kMeshChildren[i].type) };
+            meshChildCount(info, kMeshChildren[i].type), kMeshChildren[i].dimension };
     }
     syncCountChildren(node, specs);
     for (const ChildTypeName& spec : kMeshChildren) {
+        if (spec.dimension < 2)
+            continue;
         if (auto* group = findChildOfType(node, spec.type)) {
             syncCellTypeChildren(group, group->dimension == 2 ? info.face_types : info.solid_types);
         }
@@ -909,14 +909,14 @@ void TreeModel::invalidateMeshCellTypeCounts(Index component_id)
 }
 
 void TreeModel::syncComponentVisibility(Index component_id, bool mesh_visible, bool geometry_visible,
-    const QVariantList& hidden_faces, const QVariantList& hidden_solids)
+    const QVariantList& hidden_faces, const QVariantList& hidden_solids, bool edges_visible)
 {
     if (component_id < 0 || (modelQuery_ && !modelQuery_->hasComponent(component_id)))
         return;
 
     // 先保存完整结果，避免对象树看到总开关和过滤状态分两次更新的中间态。
     auto& sub = sub_visibility_[component_id];
-    sub = { mesh_visible, geometry_visible, { }, { } };
+    sub = { mesh_visible, geometry_visible, edges_visible, { }, { } };
     for (const auto& type : hidden_faces)
         sub.hidden_faces.insert(type.toInt());
     for (const auto& type : hidden_solids)

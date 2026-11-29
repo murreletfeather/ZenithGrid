@@ -48,6 +48,7 @@ struct MeshDataSnapshot {
     /** @brief 本次生成快照时是否重建可见网格输出；缓存重放不依据此标记。 */
     bool mesh_outputs_rebuilt { false };
     bool visible { true };
+    bool edges_visible { true };
     std::set<int> hidden_face_types;
     std::set<int> hidden_solid_types;
     MeshClipPlane clip;
@@ -74,7 +75,7 @@ public:
     void loadModelData(const MeshDataVtk& data);
     /** @brief 更新整体网格开关，不改变隐藏集合。 */
     void setVisibility(bool visible);
-    /** @brief 设置面/体类型开关；type=-1 批量控制当前维度，保留人工隐藏和裁剪。 */
+    /** @brief 设置网格类型开关；type=-1 控制整个维度，1D 只支持整组显隐，保留人工隐藏和裁剪。 */
     void setCellTypeVisibility(int dimension, int type, bool visible);
     /** @brief 恢复所有单元类型，不改变手动面隐藏集合。 */
     void showAllCellTypes();
@@ -126,6 +127,7 @@ private:
     std::map<std::string, std::optional<std::array<double, 2>>> scalar_ranges_;
     std::optional<ScalarDisplayConfig> scalar_config_;
     bool visible_ { true };
+    bool edges_visible_ { true };
     bool dirty_ { true };
     std::uint64_t generation_ { };
     std::uint64_t revision_ { };

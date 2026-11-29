@@ -91,6 +91,7 @@ void MeshActor::applyDataSnapshot(std::shared_ptr<const MeshDataSnapshot> snapsh
         return;
     const bool reloaded = snapshot->generation != data_generation_;
     const bool display_changed = visibility_ != snapshot->visible;
+    const bool edges_changed = data_snapshot_ && data_snapshot_->edges_visible != snapshot->edges_visible;
     const bool faces_changed = data_snapshot_ && data_snapshot_->hidden_face_types != snapshot->hidden_face_types;
     const bool solids_changed = data_snapshot_ && data_snapshot_->hidden_solid_types != snapshot->hidden_solid_types;
     data_snapshot_ = std::move(snapshot);
@@ -133,11 +134,12 @@ void MeshActor::applyDataSnapshot(std::shared_ptr<const MeshDataSnapshot> snapsh
     face_mapper_->Modified();
     // 裁剪可能让体表面从全三角面变为包含四边形，同步更新内部对角线的屏蔽逻辑。
     solid_mapper_->Modified();
-    if (reloaded || display_changed)
+    if (reloaded || display_changed || edges_changed)
         applyStyle();
 
     // 仅在源网格重载或类型开关变化时更新已启用的向量箭头。
-    if ((!reloaded && !faces_changed && !solids_changed) || !glyph3D_mapper_->GetNumberOfInputConnections(0))
+    if ((!reloaded && !edges_changed && !faces_changed && !solids_changed)
+        || !glyph3D_mapper_->GetNumberOfInputConnections(0))
         return;
     auto* glyph = vtkGlyph3D::SafeDownCast(glyph3D_mapper_->GetInputAlgorithm());
     auto* input = glyph ? vtkPolyData::SafeDownCast(glyph->GetInput()) : nullptr;
@@ -145,7 +147,7 @@ void MeshActor::applyDataSnapshot(std::shared_ptr<const MeshDataSnapshot> snapsh
     if (!vectors)
         return;
 
-    // 输入已绑定向量数组，重新使用其名称即可；点和边只随源网格重载。
+    // 输入已绑定向量数组，重新使用其名称即可；点向量只随源网格重载。
     const std::string name = vectors->GetName();
     if (reloaded) {
         renderAttribute(name, { { "glyph_scale", glyph->GetScaleFactor() } });
@@ -156,7 +158,9 @@ void MeshActor::applyDataSnapshot(std::shared_ptr<const MeshDataSnapshot> snapsh
     AttributeOperator op(this);
     const auto attribute = findScalarAttribute(name, op.getFacePointData(), op.getEdgeCellData(),
         op.getFaceCellData(), op.getSolidCellData());
-    if (faces_changed && attribute.type == ElementType::FACE)
+    if (edges_changed && attribute.type == ElementType::EDGE)
+        glyph->SetInputData(op.getEdgeGlyphInput(name));
+    else if (faces_changed && attribute.type == ElementType::FACE)
         glyph->SetInputData(op.getFaceGlyphInput(name));
     else if (solids_changed && attribute.type == ElementType::SOLID)
         glyph->SetInputData(op.getSolidGlyphInput(name));
@@ -296,6 +300,9 @@ void MeshActor::applyStyle()
     default:
         break;
     }
+    // 1D 只控制独立线段，面和体的轮廓继续按当前样式绘制。
+    if (data_snapshot_ && !data_snapshot_->edges_visible)
+        edge_actor_->VisibilityOff();
 }
 
 TopologyDiagnosticActor& MeshActor::topologyDiagnostics()

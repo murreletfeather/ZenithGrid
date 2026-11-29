@@ -183,12 +183,22 @@ TEST_CASE("Actual QML controls mesh cell types and retains counts, state and exp
         [&](int, int, bool) { ++pending_requests; });
     QObject::connect(&pending_tree, &TreeModel::meshCellVisibilityRequested, &pending_tree,
         [&](int, int, int, bool) { ++pending_requests; });
+    // 在结构变化及网格重载时，按维度找节点，避免沿用旧行号。
+    const auto dimensionNode = [](const TreeModel& model, const QModelIndex& mesh, TreeNode::NodeType type) {
+        for (int row = 0; row < model.rowCount(mesh); ++row) {
+            const auto child = model.index(row, 0, mesh);
+            if (model.data(child, TreeModel::NodeTypeRole).toInt() == static_cast<int>(type))
+                return child;
+        }
+        return QModelIndex();
+    };
     auto pending_index = pending_tree.index(0, 0);
     for (int depth = 0; depth < 5; ++depth) {
         REQUIRE(pending_index.isValid());
         REQUIRE(pending_tree.requestVisibility(pending_index, false));
         CHECK(pending_tree.data(pending_index, TreeModel::VisibilityStateRole).toInt() == Qt::Checked);
-        pending_index = pending_tree.index(0, 0, pending_index);
+        pending_index = depth == 2 ? dimensionNode(pending_tree, pending_index, TreeNode::NodeType::D2)
+                                   : pending_tree.index(0, 0, pending_index);
     }
     pending_tree.requestAllVisibility(false);
     CHECK(pending_requests == 6);
@@ -202,8 +212,8 @@ TEST_CASE("Actual QML controls mesh cell types and retains counts, state and exp
     early_tree.syncComponentVisibility(id, true, false, { 5 }, { 12 });
     REQUIRE(early_tree.refresh());
     const auto early_mesh = early_tree.index(0, 0, early_tree.findIndexByNodeId(id, 1));
-    const auto early_faces = early_tree.index(0, 0, early_mesh);
-    const auto early_volumes = early_tree.index(1, 0, early_mesh);
+    const auto early_faces = dimensionNode(early_tree, early_mesh, TreeNode::NodeType::D2);
+    const auto early_volumes = dimensionNode(early_tree, early_mesh, TreeNode::NodeType::D3);
     REQUIRE(early_mesh.isValid());
     REQUIRE(early_tree.rowCount(early_faces) == 2);
     REQUIRE(early_tree.data(early_volumes, TreeModel::NodeTypeRole).toInt() == static_cast<int>(TreeNode::NodeType::D3));
@@ -221,7 +231,7 @@ TEST_CASE("Actual QML controls mesh cell types and retains counts, state and exp
         const auto mesh = tree->index(0, 0, component);
         if (!mesh.isValid() || tree->data(mesh, TreeModel::NodeTypeRole).toInt() != static_cast<int>(TreeNode::NodeType::Mesh))
             return { };
-        return tree->index(0, 0, mesh);
+        return dimensionNode(*tree, mesh, TreeNode::NodeType::D2);
     };
     auto faces = face_group();
     REQUIRE(tree->rowCount(faces) == 2);
@@ -278,7 +288,7 @@ TEST_CASE("Actual QML controls mesh cell types and retains counts, state and exp
     CHECK(tree->data(faces, TreeModel::VisibilityStateRole).toInt() == Qt::Unchecked);
     REQUIRE(tree->requestVisibility(triangle, true));
     CHECK(tree->data(faces, TreeModel::VisibilityStateRole).toInt() == Qt::PartiallyChecked);
-    const auto volumes = tree->index(1, 0, tree->parent(faces));
+    const auto volumes = dimensionNode(*tree, tree->parent(faces), TreeNode::NodeType::D3);
     REQUIRE(tree->data(volumes, TreeModel::NodeTypeRole).toInt() == static_cast<int>(TreeNode::NodeType::D3));
     REQUIRE(tree->rowCount(volumes) == 1);
     REQUIRE(tree->requestVisibility(volumes, false));
@@ -292,7 +302,17 @@ TEST_CASE("Actual QML controls mesh cell types and retains counts, state and exp
     CHECK(tree->data(faces, TreeModel::VisibilityStateRole).toInt() == Qt::PartiallyChecked);
     CHECK(tree->data(volumes, TreeModel::VisibilityStateRole).toInt() == Qt::Unchecked);
     viewport->showAll();
-    // 两个维度全隐时，独立线仍由 Mesh 总开关控制，父级必须显示部分状态。
+    // 独立边只显示一行；关闭它时，面和体仍是全显。
+    const auto edges = dimensionNode(*tree, tree->parent(faces), TreeNode::NodeType::D1);
+    REQUIRE(edges.isValid());
+    CHECK(tree->rowCount(edges) == 0);
+    CHECK(tree->data(edges, TreeModel::NumberRole).toInt() == 1);
+    REQUIRE(tree->requestVisibility(edges, false));
+    CHECK_FALSE(tree->data(edges, TreeModel::IsVisibleRole).toBool());
+    CHECK(tree->data(faces, TreeModel::VisibilityStateRole).toInt() == Qt::Checked);
+    CHECK(tree->data(volumes, TreeModel::VisibilityStateRole).toInt() == Qt::Checked);
+    REQUIRE(tree->requestVisibility(edges, true));
+    // 2D、3D 全隐后，父节点仍能反映可见的独立边。
     viewport->setMeshCellVisibility(id, 2, -1, false);
     viewport->setMeshCellVisibility(id, 3, -1, false);
     CHECK(tree->data(tree->parent(faces), TreeModel::VisibilityStateRole).toInt() == Qt::PartiallyChecked);
@@ -391,6 +411,7 @@ TEST_CASE("Actual QML controls mesh cell types and retains counts, state and exp
     REQUIRE(tree->rowCount(component_index) == 2);
     const auto restored_mesh = tree->index(0, 0, component_index);
     REQUIRE(tree->data(restored_mesh, TreeModel::NodeTypeRole).toInt() == static_cast<int>(TreeNode::NodeType::Mesh));
+    CHECK_FALSE(dimensionNode(*tree, restored_mesh, TreeNode::NodeType::D1).isValid());
     faces = face_group();
     REQUIRE(tree->data(faces, TreeModel::NodeTypeRole).toInt() == static_cast<int>(TreeNode::NodeType::D2));
     REQUIRE(tree->rowCount(faces) == 1);
@@ -1236,7 +1257,7 @@ TEST_CASE("Actual QML synchronizes reversed mesh and geometry visibility across 
         // 触发实际视口信号，覆盖 CentralRenderArea 到 ObjectTree 的回传链路。
         REQUIRE(QMetaObject::invokeMethod(viewport, "componentVisibilityChanged",
             Q_ARG(Index, component_id), Q_ARG(bool, mesh_visible), Q_ARG(bool, geometry_visible),
-            Q_ARG(QVariantList, QVariantList { }), Q_ARG(QVariantList, QVariantList { })));
+            Q_ARG(QVariantList, QVariantList { }), Q_ARG(QVariantList, QVariantList { }), Q_ARG(bool, true)));
         for (int round = 0; round < 2; ++round) {
             // 第二轮只验证重建后的状态，不再追加没有后续断言的刷新。
             if (round == 1)
@@ -1282,7 +1303,7 @@ TEST_CASE("Actual QML keeps reported visibility when a subtype re-enters the tre
     const auto report = [&](bool mesh_visible, bool geometry_visible) {
         REQUIRE(QMetaObject::invokeMethod(viewport, "componentVisibilityChanged",
             Q_ARG(Index, component_id), Q_ARG(bool, mesh_visible), Q_ARG(bool, geometry_visible),
-            Q_ARG(QVariantList, QVariantList { }), Q_ARG(QVariantList, QVariantList { })));
+            Q_ARG(QVariantList, QVariantList { }), Q_ARG(QVariantList, QVariantList { }), Q_ARG(bool, true)));
     };
     const auto subtype_visible = [&](TreeNode::NodeType type) {
         const QModelIndex component_index = tree->findIndexByNodeId(component_id, 1);

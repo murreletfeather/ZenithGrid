@@ -264,7 +264,7 @@ signals:
     void scalarRangeChanged(Index component_id);
     /** @brief 一次回传 GUI 决定的总开关及类型过滤，渲染线程只安装结果。 */
     void componentVisibilityChanged(Index component_id, bool mesh_visible, bool geometry_visible,
-        const QVariantList& hidden_faces, const QVariantList& hidden_solids);
+        const QVariantList& hidden_faces, const QVariantList& hidden_solids, bool edges_visible);
 
 protected:
     void itemChange(ItemChange change, const ItemChangeData& value) override;

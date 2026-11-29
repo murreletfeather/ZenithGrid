@@ -998,7 +998,7 @@ TEST_CASE("TreeModel updates ancestor tri-state after removing the visible cell 
     tree.syncComponentVisibility(component_id, true, false, { 9 }, { });
     const auto component_index = tree.findIndexByNodeId(component_id, 1);
     const auto mesh_index = tree.index(0, 0, component_index);
-    const auto faces = tree.index(0, 0, mesh_index);
+    const auto faces = tree.index(independent_edge ? 1 : 0, 0, mesh_index);
     REQUIRE(tree.rowCount(faces) == 2);
     CHECK(tree.data(findCellTypeIndex(tree, faces, 5), TreeModel::IsVisibleRole).toBool());
     CHECK_FALSE(tree.data(findCellTypeIndex(tree, faces, 9), TreeModel::IsVisibleRole).toBool());

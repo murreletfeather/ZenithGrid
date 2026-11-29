@@ -291,12 +291,21 @@ vtkSmartPointer<vtkPolyData> AttributeOperator::getEdgeGlyphInput(const std::str
     if (!array)
         return nullptr;
 
+    auto glyph_input = vtkSmartPointer<vtkPolyData>::New();
+    if (!mesh_actor_->data_snapshot_->edges_visible) {
+        // 保留属性名，以便重新打开 1D 时恢复箭头；隐藏期间无需计算边中心。
+        auto empty = vtkSmartPointer<vtkDataArray>::Take(array->NewInstance());
+        empty->SetName(array->GetName());
+        empty->SetNumberOfComponents(array->GetNumberOfComponents());
+        glyph_input->GetPointData()->SetVectors(empty);
+        return glyph_input;
+    }
+
     // 边向量位于线段中心，首次请求时计算并缓存中心点。
     vtkPolyData* centers = ensureCellCenters(*edge_data, mesh_actor_->edge_cell_centers_);
     if (!centers || !centers->GetPoints())
         return nullptr;
 
-    vtkSmartPointer<vtkPolyData> glyph_input = vtkSmartPointer<vtkPolyData>::New();
     glyph_input->SetPoints(centers->GetPoints());
     glyph_input->GetPointData()->SetVectors(array);
     return glyph_input;

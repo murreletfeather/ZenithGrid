@@ -28,7 +28,8 @@ struct TreeNode {
         Edge,
         Face,
         Solid,
-        CellType
+        CellType,
+        D1
     };
 
     QString name;
@@ -38,7 +39,6 @@ struct TreeNode {
     bool isVisible = true;
     int dimension = 0;
     int cellType = -1;
-    bool hasIndependentEdges = false;
     QVector<TreeNode*> children;
     TreeNode* parent = nullptr;
 
@@ -98,10 +98,11 @@ public:
      * @param geometry_visible 几何总开关
      * @param hidden_faces 隐藏的原始面单元类型
      * @param hidden_solids 隐藏的原始体单元类型
+     * @param edges_visible 独立边的维度开关
      * @note 这是显隐状态唯一写入点；对象树的用户入口只发请求。
      */
     Q_INVOKABLE void syncComponentVisibility(Index component_id, bool mesh_visible, bool geometry_visible,
-        const QVariantList& hidden_faces, const QVariantList& hidden_solids);
+        const QVariantList& hidden_faces, const QVariantList& hidden_solids, bool edges_visible = true);
 
     QObject* getModelQuery() const { return modelQuery_; }
     /** @brief 更换查询时清理统计与显隐副本；相同查询保留节点和管线回传。 */
@@ -146,6 +147,7 @@ private:
     struct SubVisibility {
         bool mesh = true;
         bool geometry = true;
+        bool edges = true;
         std::set<int> hidden_faces;
         std::set<int> hidden_solids;
     };
@@ -185,6 +187,7 @@ private:
         TreeNode::NodeType type;
         const char* name;
         int count = 0;
+        int dimension = 0;
     };
     void syncCountChildren(TreeNode* node, std::span<const CountChildSpec> specs);
 

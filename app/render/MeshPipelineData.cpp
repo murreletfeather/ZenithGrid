@@ -364,6 +364,10 @@ void MeshPipelineData::setVisibility(bool visible)
 void MeshPipelineData::setCellTypeVisibility(int dimension, int type, bool visible)
 {
     assertOwnerThread();
+    if (dimension == 1 && type == -1) {
+        edges_visible_ = visible;
+        return;
+    }
     if ((dimension != 2 && dimension != 3) || type < -1 || type > 255)
         return;
     auto& hidden = dimension == 2 ? hidden_face_types_ : hidden_solid_types_;
@@ -391,6 +395,7 @@ void MeshPipelineData::setCellTypeVisibility(int dimension, int type, bool visib
 void MeshPipelineData::showAllCellTypes()
 {
     assertOwnerThread();
+    edges_visible_ = true;
     dirty_ |= !hidden_face_types_.empty() || !hidden_solid_types_.empty();
     hidden_face_types_.clear();
     hidden_solid_types_.clear();
@@ -710,6 +715,7 @@ std::shared_ptr<const MeshDataSnapshot> MeshPipelineData::createSnapshot()
     snapshot->generation = generation_;
     snapshot->revision = ++revision_;
     snapshot->visible = visible_;
+    snapshot->edges_visible = edges_visible_;
     snapshot->clip = clip_;
     snapshot->scalar_config = scalar_config_;
     return snapshot;

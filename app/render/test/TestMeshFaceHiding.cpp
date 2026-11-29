@@ -205,6 +205,53 @@ TEST_CASE("EdgeSelectorHighlight preserves point identity after solid type filte
     CHECK(highlight->GetNumberOfCells() == 0);
 }
 
+TEST_CASE("Independent edge visibility preserves face and solid outlines", "[mesh-types]")
+{
+    auto mesh = makeAttributeMesh();
+    MeshPipelineData data;
+    data.loadModelData(MakeMeshDataVtk(mesh));
+    vtkNew<vtkRenderer> renderer;
+    auto actor = std::make_shared<MeshActor>(renderer);
+    const auto original = data.createSnapshot();
+    actor->applyDataSnapshot(original);
+    MeshActorSelectOp op(actor);
+    REQUIRE(op.getEdgeActor().GetVisibility());
+
+    AttributeOperator attributes(actor.get());
+    actor->setRenderStrategy(std::make_unique<AttriRenderStrategyVector>());
+    actor->renderAttribute("e_isolation_vector_3", {});
+    auto* glyph = attributes.getGlyph3DMapper();
+    glyph->Update();
+    const auto all_arrows = glyph->GetInput()->GetNumberOfPoints();
+    REQUIRE(all_arrows > 0);
+
+    // 关闭 1D 只隐藏独立边和边向量，面、体仍沿用原来的轮廓。
+    data.setCellTypeVisibility(1, -1, false);
+    const auto hidden = data.createSnapshot();
+    actor->applyDataSnapshot(hidden);
+    CHECK_FALSE(op.getEdgeActor().GetVisibility());
+    CHECK(op.getFaceActor().GetVisibility());
+    CHECK(op.getSolidActor().GetVisibility());
+    CHECK(vtkActor::SafeDownCast(&op.getFaceActor())->GetProperty()->GetEdgeVisibility());
+    CHECK(vtkActor::SafeDownCast(&op.getSolidActor())->GetProperty()->GetEdgeVisibility());
+    CHECK(hidden->visible_faces == original->visible_faces);
+    CHECK(hidden->solid_surface == original->solid_surface);
+    CHECK(hidden->solid_internal_edges == original->solid_internal_edges);
+    glyph->Update();
+    CHECK(glyph->GetInput()->GetNumberOfPoints() == 0);
+
+    data.loadModelData(MakeMeshDataVtk(mesh));
+    actor->applyDataSnapshot(data.createSnapshot());
+    CHECK_FALSE(op.getEdgeActor().GetVisibility());
+    glyph->Update();
+    CHECK(glyph->GetInput()->GetNumberOfPoints() == 0);
+    data.setCellTypeVisibility(1, -1, true);
+    actor->applyDataSnapshot(data.createSnapshot());
+    CHECK(op.getEdgeActor().GetVisibility());
+    glyph->Update();
+    CHECK(glyph->GetInput()->GetNumberOfPoints() == all_arrows);
+}
+
 TEST_CASE("Other 2D records use their own filter and leave independent edges alone", "[mesh-types]")
 {
     MeshData mesh;

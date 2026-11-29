@@ -795,7 +795,7 @@ void QRenderWindow::publishMeshVisibilityUpdate(Index component_id)
 {
     const auto previous = mesh_snapshots_.at(component_id);
     const auto snapshot = mesh_pipeline_data_.at(component_id)->createSnapshot();
-    const bool outputs_changed = snapshot->mesh_outputs_rebuilt;
+    const bool outputs_changed = snapshot->mesh_outputs_rebuilt || snapshot->edges_visible != previous->edges_visible;
     if (!outputs_changed && snapshot->visible == previous->visible)
         return;
 
@@ -897,20 +897,21 @@ void QRenderWindow::publishComponentVisibility(Index component_id)
             hidden_solids.push_back(type);
     }
     emit componentVisibilityChanged(component_id, mesh != mesh_snapshots_.end() && mesh->second->visible,
-        geometry != geometry_visibility_.end() && geometry->second, hidden_faces, hidden_solids);
+        geometry != geometry_visibility_.end() && geometry->second, hidden_faces, hidden_solids,
+        mesh != mesh_snapshots_.end() && mesh->second->edges_visible);
 }
 
 void QRenderWindow::setMeshCellVisibility(Index component_id, int dimension, int cell_type, bool visible)
 {
     const auto found = mesh_pipeline_data_.find(component_id);
     if (found == mesh_pipeline_data_.end() || found->second->generation() == 0
-        || (dimension != 2 && dimension != 3) || cell_type < -1 || cell_type > 255)
+        || dimension < 1 || dimension > 3 || cell_type < -1 || cell_type > 255 || (dimension == 1 && cell_type != -1))
         return;
     auto& pipeline = *found->second;
     // 从整体隐藏状态打开子节点时，只恢复指定范围，不能顺带显示其他类型。
     if (visible && !pipeline.isVisibilityEnabled()) {
-        pipeline.setCellTypeVisibility(2, -1, false);
-        pipeline.setCellTypeVisibility(3, -1, false);
+        for (int dim = 1; dim <= 3; ++dim)
+            pipeline.setCellTypeVisibility(dim, -1, false);
     }
     pipeline.setCellTypeVisibility(dimension, cell_type, visible);
     if (visible)
