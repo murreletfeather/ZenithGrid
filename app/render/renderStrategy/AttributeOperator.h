@@ -35,6 +35,9 @@ public:
     // 返回当前 component 的典型边长，用于计算 glyph 默认缩放比例。
     double getMeshScale() const noexcept;
 
+    /** @brief 安装新快照后，按网格重载或所属类型的显隐变化更新当前向量箭头。 */
+    void updateGlyphInput(const MeshDataSnapshot& previous);
+
     vtkSmartPointer<vtkPolyData> getFaceGlyphInput(const std::string& attr_name);
     vtkSmartPointer<vtkPolyData> getEdgeGlyphInput(const std::string& attr_name);
     vtkSmartPointer<vtkPolyData> getPointGlyphInput(const std::string& attr_name);

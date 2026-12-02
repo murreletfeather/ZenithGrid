@@ -243,6 +243,7 @@ TEST_CASE("Independent edge visibility preserves face and solid outlines", "[mes
     data.loadModelData(MakeMeshDataVtk(mesh));
     actor->applyDataSnapshot(data.createSnapshot());
     CHECK_FALSE(op.getEdgeActor().GetVisibility());
+    REQUIRE(glyph->GetNumberOfInputConnections(0) == 1);
     glyph->Update();
     CHECK(glyph->GetInput()->GetNumberOfPoints() == 0);
     data.setCellTypeVisibility(1, -1, true);
@@ -341,8 +342,14 @@ TEST_CASE("Mesh cell types compose with manual hiding, clipping, IDs and vector 
     attribute.getGlyph3DMapper()->Update();
     CHECK(attribute.getGlyph3DMapper()->GetInput()->GetNumberOfCells() * 2 == original_glyph_cells);
 
+    // 单独恢复面类型时，已过滤的体箭头继续使用同一份输入。
+    auto* glyph = attribute.getGlyph3DMapper()->GetInputAlgorithm();
+    vtkSmartPointer<vtkDataObject> solid_arrow_input = glyph->GetInputDataObject(0, 0);
+    REQUIRE(solid_arrow_input);
     data.setCellTypeVisibility(2, 5, true);
     const auto faces_restored = data.createSnapshot();
+    actor->applyDataSnapshot(faces_restored);
+    CHECK(attribute.getGlyph3DMapper()->GetInputAlgorithm()->GetInputDataObject(0, 0) == solid_arrow_input.GetPointer());
     CHECK(faceIdValues(faces_restored->visible_faces) == std::vector<vtkIdType> { 1, 2 });
     MeshClipPlane clip;
     clip.enabled = true;
@@ -444,6 +451,7 @@ TEST_CASE("Cell vector filtering preserves precision and overall visibility", "[
     actor->applyDataSnapshot(data.createSnapshot());
     attribute.getGlyph3DMapper()->Update();
     auto* reloaded_glyph = attribute.getGlyph3DMapper()->GetInput();
+    REQUIRE(reloaded_glyph);
     REQUIRE(reloaded_glyph->GetNumberOfPoints() * 2 == original_glyph->GetNumberOfPoints());
     CHECK(reloaded_glyph->GetBounds()[0] == old_min_x + 16.0);
     CHECK(reloaded_glyph->GetBounds()[5] - reloaded_glyph->GetBounds()[4] == old_height);
@@ -454,12 +462,14 @@ TEST_CASE("Cell vector filtering preserves precision and overall visibility", "[
     attribute.getGlyph3DMapper()->Update();
     CHECK(attribute.getGlyph3DMapper()->GetInput()->GetNumberOfPoints() == original_glyph->GetNumberOfPoints());
 
-    // 重载移除了向量属性时，重新显示组件也不会恢复上一份网格的箭头。
-    mesh.solid_attributes_.erase("s_isolation_vector_3");
+    // 同名属性必须仍为三分量；删除或变为标量都要断开旧箭头。
+    SECTION("vector removed") { mesh.solid_attributes_.erase("s_isolation_vector_3"); }
+    SECTION("vector replaced by scalar") { mesh.solid_attributes_["s_isolation_vector_3"].assign(mesh.solid_types_.size(), 1.0); }
     data.loadModelData(MakeMeshDataVtk(mesh));
     data.setVisibility(true);
     actor->applyDataSnapshot(data.createSnapshot());
     CHECK_FALSE(attribute.getGlyph3DActor()->GetVisibility());
+    CHECK(attribute.getGlyph3DMapper()->GetNumberOfInputConnections(0) == 0);
 }
 
 TEST_CASE("Mesh visibility reversal keeps manually hidden face IDs restorable", "[mesh-types]")

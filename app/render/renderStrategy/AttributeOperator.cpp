@@ -8,6 +8,7 @@
 #include <vtkCellData.h>
 #include <vtkDataSet.h>
 #include <vtkDoubleArray.h>
+#include <vtkGlyph3D.h>
 #include <vtkMapper.h>
 #include <vtkNew.h>
 #include <vtkPointData.h>
@@ -262,6 +263,35 @@ double AttributeOperator::getMeshScale() const noexcept
         return face_edge_scale;
 
     return 1.0;
+}
+
+void AttributeOperator::updateGlyphInput(const MeshDataSnapshot& previous)
+{
+    auto* mapper = getGlyph3DMapper();
+    if (!mapper->GetNumberOfInputConnections(0))
+        return;
+    const auto& current = *mesh_actor_->data_snapshot_;
+    auto* glyph = vtkGlyph3D::SafeDownCast(mapper->GetInputAlgorithm());
+    auto* input = glyph ? vtkPolyData::SafeDownCast(glyph->GetInput()) : nullptr;
+    auto* vectors = input ? input->GetPointData()->GetVectors() : nullptr;
+    if (!vectors)
+        return;
+
+    // 重载时按新网格重新解析同名属性，沿用这组箭头的缩放。
+    const std::string name = vectors->GetName();
+    if (previous.generation != current.generation) {
+        mesh_actor_->renderAttribute(name, { { "glyph_scale", glyph->GetScaleFactor() } });
+        return;
+    }
+
+    // 同一网格只替换受影响的输入，其他类型的箭头继续使用原有数据。
+    const auto attribute = findScalarAttribute(name, getFacePointData(), getEdgeCellData(), getFaceCellData(), getSolidCellData());
+    if (attribute.type == ElementType::EDGE && previous.edges_visible != current.edges_visible)
+        glyph->SetInputData(getEdgeGlyphInput(name));
+    else if (attribute.type == ElementType::FACE && previous.hidden_face_types != current.hidden_face_types)
+        glyph->SetInputData(getFaceGlyphInput(name));
+    else if (attribute.type == ElementType::SOLID && previous.hidden_solid_types != current.hidden_solid_types)
+        glyph->SetInputData(getSolidGlyphInput(name));
 }
 
 vtkSmartPointer<vtkPolyData> AttributeOperator::getFaceGlyphInput(const std::string& attr_name)

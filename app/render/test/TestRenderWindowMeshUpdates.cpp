@@ -105,10 +105,15 @@ TEST_CASE("Mesh reload preserves non-scalar rendering and explicit scalar cancel
     viewport.flush();
     CHECK(attributes.getFaceActor()->GetTexture() == texture.GetPointer());
 
-    // 向量策略同样不能因缺少标量配置而被取消。
+    // 新组件即使有同名向量，也不会继承本组件启用的箭头。
     REQUIRE(viewport.item.setAttriMode(7, "f_normal_3", static_cast<int>(Mode::VECTOR), { { "glyph_scale", 2.5 } }));
     viewport.flush();
     REQUIRE(attributes.getGlyph3DActor()->GetVisibility());
+    viewport.item.loadMeshData(8, MakeMeshDataVtk(mesh));
+    viewport.flush();
+    const auto other_actor = scene->mesh_actor_manager_->getComponentActor(8);
+    REQUIRE(other_actor);
+    CHECK_FALSE(AttributeOperator(other_actor.get()).getGlyph3DActor()->GetVisibility());
     auto* glyph_mapper = attributes.getGlyph3DMapper();
     glyph_mapper->Update();
     const auto all_glyph_points = glyph_mapper->GetInput()->GetNumberOfPoints();
@@ -121,14 +126,15 @@ TEST_CASE("Mesh reload preserves non-scalar rendering and explicit scalar cancel
     const double old_min_x = glyph_mapper->GetInput()->GetBounds()[0];
     for (auto& point : mesh.vertex_positions_)
         point[0] += 10.0;
+    mesh.face_attributes_.at("f_normal_3")[2] = 2.0;
     viewport.item.loadMeshData(7, MakeMeshDataVtk(mesh));
     viewport.flush();
-    CHECK(attributes.getGlyph3DActor()->GetVisibility());
+    REQUIRE(attributes.getGlyph3DActor()->GetVisibility());
     glyph_mapper->Update();
     CHECK(glyph_mapper->GetInput()->GetNumberOfPoints() * 5 == all_glyph_points * 2);
     CHECK(glyph_mapper->GetInput()->GetBounds()[0] == Catch::Approx(old_min_x + 10.0));
-    // 四边形 0 的单位向量朝 +Z，箭头高度验证重载也保留了用户指定的缩放。
-    CHECK(glyph_mapper->GetInput()->GetBounds()[5] == Catch::Approx(2.5));
+    // 四边形 0 的新向量朝 +Z、长度为 2，沿用当前缩放 2.5 后高度应为 5。
+    CHECK(glyph_mapper->GetInput()->GetBounds()[5] == Catch::Approx(5.0));
     viewport.item.setMeshCellVisibility(7, 2, -1, false);
     viewport.flush();
     glyph_mapper->Update();
