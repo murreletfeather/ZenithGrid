@@ -2,6 +2,7 @@
  * @brief 实际 QML 删除与选择器失效路径回归测试
  */
 #include "ComponentData.h"
+#include "Docking.h"
 #include "FeatureContext.h"
 #include "FeatureHandler.h"
 #include "FeatureRegistrar.h"
@@ -39,6 +40,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <string>
 #include <utility>
 
 Q_IMPORT_QML_PLUGIN(app_corePlugin)
@@ -847,6 +849,171 @@ TEST_CASE("Scalar UI skips unrenderable named attributes and applies the matchin
 
     CHECK(query.scalarHistogramInfo(component_id, "value") == histogram);
     CHECK(viewport.window() == nullptr);
+}
+
+TEST_CASE("Quality result activates its component and opens the attribute render panel", "[QML][quality-display]")
+{
+    application();
+    QmlFixture f;
+    dock::init(&f.engine);
+    auto* viewport = f.viewport->findChild<QRenderWindow*>();
+    REQUIRE(viewport);
+    auto ranges = load(f.engine, "ScalarRangeState.qml", {
+        { "query", QVariant::fromValue(f.manager->getModelQuery()) },
+        { "renderWindow", QVariant::fromValue(viewport) },
+    });
+    auto* registry = f.app->property("registry").value<QObject*>();
+    REQUIRE(registry);
+    REQUIRE(registry->setProperty("scalarRanges", QVariant::fromValue(ranges.get())));
+
+    // 将属性渲染面板作为隐藏标签页加入已有面板的分组。
+    QQmlComponent layout(&f.engine);
+    layout.setData(R"QML(
+        import QtQuick
+        import PreCess.Docking as Docking
+
+        Docking.DockHost {
+            id: host
+            width: 600
+            height: 460
+            Docking.DockPanel {
+                id: otherDock
+                uniqueName: "other"
+                Item { anchors.fill: parent }
+            }
+            Docking.DockPanel {
+                id: renderDock
+                uniqueName: "qualityAttribute"
+                objectName: "qualityAttributeDock"
+                AttributeRenderPanel {
+                    objectName: "qualityAttributes"
+                    anchors.fill: parent
+                    onShowRequested: renderDock.showPanel(true)
+                }
+            }
+            Component.onCompleted: host.placePanel(otherDock, Docking.Tokens.DockEdge.Bottom, null, Qt.size(0, 300))
+
+            // 用公开的布局恢复入口配置两个同组标签页。
+            function restoreGroupedLayout(): bool {
+                const saved = JSON.parse(host.saveLayout())
+                const group = saved.main.children.find(entry => entry.node.active === otherDock.uniqueName).node
+                group.panels.push({ name: renderDock.uniqueName, shown: false })
+                return host.restoreLayout(JSON.stringify(saved))
+            }
+        }
+    )QML", QUrl("qrc:/undo-ui/QualityDisplayTest.qml"));
+    INFO(layout.errorString().toStdString());
+    QQuickWindow window;
+    std::unique_ptr<QObject> host(layout.create());
+    auto* host_item = qobject_cast<QQuickItem*>(host.get());
+    REQUIRE(host_item);
+    window.resize(host_item->size().toSize());
+    host_item->setParentItem(window.contentItem());
+    window.show();
+    auto* attribute_dock = host->findChild<QObject*>("qualityAttributeDock");
+    auto* panel = host->findChild<QQuickItem*>("qualityAttributes");
+    REQUIRE(attribute_dock);
+    REQUIRE(panel);
+    bool group_restored = false;
+    REQUIRE(QMetaObject::invokeMethod(host.get(), "restoreGroupedLayout", Q_RETURN_ARG(bool, group_restored)));
+    REQUIRE(group_restored);
+    REQUIRE_FALSE(attribute_dock->property("shown").toBool());
+    REQUIRE_FALSE(panel->isVisible());
+
+    auto& model = *f.manager->getModelManager();
+    model.setUndoRecorder(nullptr);
+    ComponentDatas previous_components;
+    previous_components.push_back(std::make_unique<ComponentData>());
+    const auto previous_model_id = model.addModel("previous", std::move(previous_components));
+    const auto previous_id = model.modelById(previous_model_id)->componentIds().front();
+    REQUIRE(f.selection_state->setProperty("activeModelId", previous_model_id));
+    REQUIRE(f.selection_state->setProperty("activeComponentId", previous_id));
+
+    auto target = std::make_unique<ComponentData>();
+    target->mesh = std::make_unique<MeshData>();
+    auto& mesh = *target->mesh;
+    mesh.vertex_positions_ = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 } };
+    mesh.vertex_count_ = 3;
+    mesh.face_vertices_ = { 0, 1, 2 };
+    mesh.face_vertices_offset_ = { 0, 3 };
+    // 让第一个结果位于属性列表的尾部，验证选中时会滚动到可见范围。
+    for (int i = 0; i < 20; ++i)
+        mesh.face_attributes_["f_result_" + std::to_string(i) + "_1"] = { 0.0 };
+    mesh.face_attributes_["f_scaled_jacobian_1"] = { 0.8 };
+    ComponentDatas target_components;
+    target_components.push_back(std::make_unique<ComponentData>());
+    target_components.push_back(std::move(target));
+    const auto target_model_id = model.addModel("target", std::move(target_components));
+    const auto target_id = model.modelById(target_model_id)->componentIds().back();
+    auto* tree_model = f.tree->findChild<TreeModel*>();
+    auto* tree_view = f.tree->findChild<QObject*>("objectTreeView");
+    REQUIRE(tree_model);
+    REQUIRE(tree_view);
+    REQUIRE_FALSE(tree_model->findIndexByNodeId(target_id, 1).isValid());
+
+    auto* feature = f.manager->getFeatureSystemAdaptor();
+    feature->notifyScalarAttributeDisplayRequested(target_id, "missing");
+    pumpEvents();
+    CHECK_FALSE(attribute_dock->property("shown").toBool());
+    CHECK(f.selection_state->property("activeComponentId").toInt() == previous_id);
+
+    // 模型通知仍在合并时，显示请求必须定位新组件并应用本次结果。
+    feature->notifyScalarAttributeDisplayRequested(target_id, "f_scaled_jacobian_1");
+    pumpEvents();
+    auto* selection = tree_view->property("selectionModel").value<QItemSelectionModel*>();
+    REQUIRE(selection);
+    const auto target_index = tree_model->findIndexByNodeId(target_id, 1);
+    REQUIRE(target_index.isValid());
+    CHECK(selection->isSelected(target_index));
+    CHECK(f.selection_state->property("activeModelId").toInt() == target_model_id);
+    CHECK(f.selection_state->property("activeComponentId").toInt() == target_id);
+    CHECK(attribute_dock->property("shown").toBool());
+    CHECK(panel->isVisible());
+    auto* attribute_list = panel->findChild<QQuickItem*>("attributeRenderList");
+    auto* render_mode = panel->findChild<QObject*>("attributeRenderMode");
+    REQUIRE(attribute_list);
+    REQUIRE(render_mode);
+    const auto selected_name = [&] {
+        const int row = attribute_list->property("currentIndex").toInt();
+        return panel->property("attributes").toList().value(row).toMap().value("name").toString();
+    };
+    const auto active_key = [&] {
+        return ranges->property("activeKeys").value<QJSValue>().property(QString::number(target_id));
+    };
+    const auto is_selected_row_visible = [&] {
+        const auto* row = attribute_list->property("currentItem").value<QQuickItem*>();
+        if (!row || attribute_list->height() <= 0)
+            return false;
+        const qreal top = row->mapToItem(attribute_list, QPointF()).y();
+        return top >= 0 && top + row->height() <= attribute_list->height();
+    };
+    CHECK(selected_name() == "f_scaled_jacobian_1");
+    CHECK(render_mode->property("currentIndex").toInt() == 1);
+    CHECK(active_key().toString() == QString("[%1,\"f_scaled_jacobian_1\"]").arg(target_id));
+    CHECK(waitForCondition(is_selected_row_visible));
+
+    // 在同一组件生成目录里尚未出现的指标。
+    auto target_component = model.getComponentOperator(target_id);
+    REQUIRE(target_component);
+    target_component->editableMesh(MeshEditKind::NonTopology).face_attributes_["f_edge_ratio_1"] = { 1.4 };
+    model.flushNotifications();
+    feature->notifyScalarAttributeDisplayRequested(target_id, "f_edge_ratio_1");
+    pumpEvents();
+    CHECK(panel->isVisible());
+    CHECK(selected_name() == "f_edge_ratio_1");
+    CHECK(active_key().toString() == QString("[%1,\"f_edge_ratio_1\"]").arg(target_id));
+    CHECK(waitForCondition(is_selected_row_visible));
+
+    // 手动滚离选中行后再次计算同一指标，结果行仍需回到视野。
+    const qreal list_bottom = attribute_list->property("contentHeight").toReal() - attribute_list->height();
+    REQUIRE(attribute_list->setProperty("contentY", list_bottom));
+    REQUIRE_FALSE(is_selected_row_visible());
+    feature->notifyScalarAttributeDisplayRequested(target_id, "f_edge_ratio_1");
+    CHECK(waitForCondition(is_selected_row_visible));
+
+    REQUIRE(f.app->setProperty("activeOperation", QVariant::fromValue(f.engine.newObject())));
+    CHECK(active_key().isUndefined());
+    CHECK(attribute_dock->property("shown").toBool());
 }
 
 TEST_CASE("Actual QML synchronizes reversed mesh and geometry visibility across tree refresh", "[QML][visibility]")
@@ -2522,6 +2689,31 @@ TEST_CASE("Actual QML clears object tree selection by its source", "[QML][tree][
         f.pressOutside();
     }
     CHECK_FALSE(f.selection->hasSelection());
+}
+
+TEST_CASE("Quality result row survives viewport selection cleanup", "[QML][tree][viewport-selection][quality-display]")
+{
+    application();
+    ViewportTreeFixture f;
+    const auto model_id = f.addModel("quality result", 20);
+    const auto ids = f.qml.manager->getModelManager()->modelById(model_id)->componentIds();
+    REQUIRE(f.tree->refresh());
+    const auto picked = f.componentIndex(ids.front());
+    const auto result = f.componentIndex(ids.back());
+
+    // 先从视口拾取第一项，再用质量结果的定位入口选中屏外的末项。
+    f.publish(ElementEnum::Component, { ids.front() });
+    REQUIRE(f.selection->selectedIndexes() == QModelIndexList { picked });
+    REQUIRE(waitForCondition([&] { return f.isRowVisible(picked); }));
+    REQUIRE_FALSE(f.isRowVisible(result));
+    REQUIRE(QMetaObject::invokeMethod(f.page, "selectComponent", Q_ARG(QVariant, ids.back())));
+    REQUIRE(f.selection->selectedIndexes() == QModelIndexList { result });
+    REQUIRE(waitForCondition([&] { return f.isRowVisible(result); }));
+
+    SECTION("clear the viewport pick") { f.publish(ElementEnum::Component, {}); }
+    SECTION("leave component picking") { REQUIRE(f.qml.selection_state->setProperty("selectMode", QStringLiteral("Face"))); }
+    CHECK(f.selection->selectedIndexes() == QModelIndexList { result });
+    CHECK(f.qml.selection_state->property("activeComponentId").toInt() == ids.back());
 }
 
 TEST_CASE("Actual QML locates only additions between viewport component snapshots", "[QML][tree][viewport-selection]")

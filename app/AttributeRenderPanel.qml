@@ -28,6 +28,42 @@ Item {
             valid: false
         })
 
+    // 保存最近一次自动应用的标量属性身份，供切换操作时清理。
+    property string _featureAttributeKey: ""
+
+    // 请求宿主打开属性渲染面板。
+    signal showRequested()
+
+    // 定位活动组件的结果属性，并用已保存的标量范围显示结果。
+    function displayScalarAttribute(attribute, reloadDirectory) {
+        rememberedAttributes[String(App.selection.activeComponentId)] = {
+            name: attribute.name,
+            type: attribute.attrType,
+            mode: 1
+        };
+        refreshAttributes(reloadDirectory);
+        Qt.callLater(revealSelectedAttribute);
+        return rangeState.apply(selectedKey) ? selectedKey : "";
+    }
+
+    // 停靠布局确定后，将选中的结果行带回外层滚动区的可见范围。
+    function revealSelectedAttribute() {
+        if (selectedIndex < 0)
+            return;
+
+        attributeList.forceLayout();
+        const row = attributeList.currentItem;
+        if (!row)
+            return;
+
+        const top = row.mapToItem(parameterViewport.contentItem, 0, 0).y;
+        const bottom = top + row.height;
+        if (top < parameterViewport.contentY)
+            parameterViewport.contentY = top;
+        else if (bottom > parameterViewport.contentY + parameterViewport.height)
+            parameterViewport.contentY = Math.min(top, bottom - parameterViewport.height);
+    }
+
     // 面板仅查询原始元信息，用户范围统一保存在界面参数对象中。
     function refreshRangeMetadata() {
         let attr = selectedAttribute();
@@ -45,12 +81,14 @@ Item {
         histogramData = rangeEditor.visible && rangeEditor.expanded && rangeMetadata.valid && attr && query ? query.scalarHistogramInfo(App.selection.activeComponentId, attr.name) : ({});
     }
 
-    // 普通目录刷新恢复操作位置，同一属性的输入草稿由编辑器继续保留。
-    function refreshAttributes() {
+    // 恢复操作位置，目录已更新时复用现有属性列表。
+    function refreshAttributes(reloadDirectory = true) {
         selectedIndex = -1;
-        let component = App.selection.activeComponentId;
-        componentName = component >= 0 ? QModelManager.query.getComponentName(component) : "";
-        attributes = component >= 0 ? QModelManager.query.getComponentAttriInfo(component) : [];
+        const component = App.selection.activeComponentId;
+        if (reloadDirectory) {
+            componentName = component >= 0 ? QModelManager.query.getComponentName(component) : "";
+            attributes = component >= 0 ? QModelManager.query.getComponentAttriInfo(component) : [];
+        }
         let remembered = rememberedAttributes[String(component)];
         if (remembered) {
             for (let index = 0; index < attributes.length; ++index) {
@@ -482,6 +520,42 @@ Item {
         fileMode: FileDialog.OpenFile
         nameFilters: ["Image files (*.png *.jpg *.jpeg *.bmp)", "All files (*)"]
         onAccepted: texturePathField.text = root.urlToPath(selectedFile)
+    }
+
+    Connections {
+        target: QModelManager.featureSystem
+        function onScalarAttributeDisplayRequested(componentId, attributeName) {
+            const ranges = root.rangeState;
+            const tree = App.registry.objectTree;
+            if (!ranges || !ranges.renderWindow || !tree)
+                return;
+
+            const attribute = ranges.attributeInfo(componentId, attributeName);
+            // 若活动组件改变，组件变更信号会同步刷新目录。
+            const reloadDirectory = App.selection.activeComponentId === componentId;
+            if (!attribute || attribute.componentCount !== 1 || !tree.selectComponent(componentId))
+                return;
+
+            root.showRequested();
+            root._featureAttributeKey = root.displayScalarAttribute(attribute, reloadDirectory);
+        }
+    }
+
+    Connections {
+        target: App
+        function onActiveOperationChanged() {
+            if (!root._featureAttributeKey)
+                return;
+
+            // 用户另选属性后，当前显示已由面板接管。
+            const ranges = root.rangeState;
+            if (ranges) {
+                const result = ranges.parameters(root._featureAttributeKey);
+                if (ranges.activeKeys[String(result.component)] === root._featureAttributeKey)
+                    ranges.cancel(result.component);
+            }
+            root._featureAttributeKey = "";
+        }
     }
 
     Connections {
