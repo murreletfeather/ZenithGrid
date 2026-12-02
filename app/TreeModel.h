@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QAbstractItemModel>
+#include <QList>
 #include <QVariant>
 #include <QVariantList>
 #include <QVector>
@@ -86,6 +87,8 @@ public:
     //! @brief 只发送节点显隐意图；展示状态由管线回传后更新。
     Q_INVOKABLE bool requestVisibility(const QModelIndex& idx, bool visible);
     Q_INVOKABLE QModelIndex findIndexByNodeId(int nodeId, int depth) const;
+    //! @brief 按输入顺序批量查找组件行，未入树的组件返回无效索引。
+    Q_INVOKABLE QVariantList findComponentIndexes(const QList<int>& componentIds) const;
     //! @brief 向查询中的全部模型发显隐请求，不依赖展示树刷新或提前修改展示副本。
     Q_INVOKABLE void requestAllVisibility(bool visible);
     /** @brief 模型通知使指定组件的类型统计缓存失效。 */
