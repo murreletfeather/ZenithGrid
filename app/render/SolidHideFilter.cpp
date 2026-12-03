@@ -41,7 +41,7 @@ namespace {
 //! @brief 用新对象包裹输入数据集的连通性包装，使输出拥有独立 MTime。
 //! 空隐藏集透传时若直接共享 cell array 对象，隐藏→显示切换后下游可能因
 //! MTime 未变化而复用旧缓存（与 FaceHideFilter 同源的拾取缓存问题）。
-//! @return 包装后的连通性；cells 为空时返回 nullptr，调用方必须先判空。
+//! @return 包装后的连通性；cells 为空时返回 nullptr。
 vtkSmartPointer<vtkCellArray> wrapCells(vtkCellArray* cells)
 {
     if (!cells)
@@ -52,6 +52,8 @@ vtkSmartPointer<vtkCellArray> wrapCells(vtkCellArray* cells)
 }
 
 //! @brief 透传完整输入数据：共享点坐标与点属性，连通性另建包装以保证独立 MTime。
+//! 输入必须来自 createSolidGrid：点集、连通性与多面体面/面位置数组均由
+//! SetPolyhedralCells 成对安装，这里不再重复判空。
 void emitPassthrough(vtkUnstructuredGrid* output, vtkUnstructuredGrid* input)
 {
     output->SetPoints(input->GetPoints());
@@ -60,23 +62,8 @@ void emitPassthrough(vtkUnstructuredGrid* output, vtkUnstructuredGrid* input)
     // 与单元无关的整体元数据，直接浅拷贝即可，无需逐 tuple 复制。
     output->GetFieldData()->ShallowCopy(input->GetFieldData());
 
-    auto cells = wrapCells(input->GetCells());
-    auto faces = wrapCells(input->GetPolyhedronFaces());
-    auto face_locations = wrapCells(input->GetPolyhedronFaceLocations());
-    // 透传同样先判空：没有连通性就没有可输出的单元。
-    if (!cells) {
-        spdlog::warn("SolidHideFilter 透传：输入缺少连通性，输出为空单元集");
-        return;
-    }
-    if (faces && face_locations) {
-        output->SetPolyhedralCells(input->GetCellTypes(), cells, face_locations, faces);
-    } else {
-        // 多面体的 faces 与 faceLocations 必须成对存在，只有其一时面拓扑不完整，
-        // 降级为普通单元输出并留下日志便于定位异常输入。
-        if (faces || face_locations)
-            spdlog::warn("SolidHideFilter 透传：多面体面拓扑不完整，降级为普通单元输出");
-        output->SetCells(input->GetCellTypes(), cells);
-    }
+    output->SetPolyhedralCells(input->GetCellTypes(), wrapCells(input->GetCells()),
+        wrapCells(input->GetPolyhedronFaceLocations()), wrapCells(input->GetPolyhedronFaces()));
 }
 
 } // namespace
@@ -95,19 +82,12 @@ int SolidHideFilter::RequestData(
     }
 
     const vtkIdType cell_count = input->GetNumberOfCells();
-    if (cell_count == 0) {
-        output->Initialize();
-        return 1;
-    }
 
-    // 空隐藏集（含未设置）透传完整数据。
+    // 空隐藏集、全部越界 id 与零单元输入都在下方统一退化为透传。
     const vtkIdType hidden_count = this->HiddenCellIds ? this->HiddenCellIds->GetNumberOfValues() : 0;
-    if (hidden_count == 0) {
-        emitPassthrough(output, input);
-        return 1;
-    }
 
-    // 标记待移除单元，越界 id 忽略。
+    // 标记待移除单元，越界 id 忽略。hidden id 按单元格下标解释——调用方保证其等于
+    // 原始体 ID（输入恒等映射），本过滤器不查 vtkOriginalCellIds。
     std::vector<char> removed(static_cast<size_t>(cell_count), 0);
     vtkIdType hidden_valid_count = 0;
     for (vtkIdType i = 0; i < hidden_count; ++i) {
@@ -145,9 +125,8 @@ int SolidHideFilter::RequestData(
     vtkNew<vtkCellArray> out_cells;
     vtkNew<vtkCellArray> out_faces;
     vtkNew<vtkCellArray> out_face_locations;
-    vtkNew<vtkGenericCell> polyhedron;
+    vtkNew<vtkGenericCell> cell;
     vtkNew<vtkIdList> face_ids;
-    vtkNew<vtkIdList> stream;
     // faceLocations 只服务 SetPolyhedralCells，输入不含多面体时整列无需构建。
     vtkCellArray* in_polyhedron_faces = input->GetPolyhedronFaces();
     const bool input_has_polyhedra = in_polyhedron_faces && in_polyhedron_faces->GetNumberOfCells() > 0;
@@ -159,20 +138,21 @@ int SolidHideFilter::RequestData(
         const int type = input->GetCellType(cell_id);
         if (type == VTK_POLYHEDRON) {
             has_polyhedra = true;
-            input->GetCell(cell_id, polyhedron);
-            out_cells->InsertNextCell(polyhedron->GetPointIds());
+            input->GetCell(cell_id, cell);
+            out_cells->InsertNextCell(cell->GetPointIds());
             // 每个面的点 id 追加到 faces，并记录本单元拥有的新面 id。
             face_ids->Initialize();
-            const vtkIdType face_count = polyhedron->GetNumberOfFaces();
+            const vtkIdType face_count = cell->GetNumberOfFaces();
             for (vtkIdType face = 0; face < face_count; ++face) {
-                out_faces->InsertNextCell(polyhedron->GetFace(face)->GetPointIds());
+                out_faces->InsertNextCell(cell->GetFace(face)->GetPointIds());
                 face_ids->InsertNextId(out_faces->GetNumberOfCells() - 1);
             }
             out_face_locations->InsertNextCell(face_ids);
         } else {
-            // GetFaceStream 对普通单元返回普通点列表。
-            input->GetFaceStream(cell_id, stream);
-            out_cells->InsertNextCell(stream);
+            // 普通单元同样用 vtkGenericCell 取扁平点 id，避免 GetFaceStream 在不同
+            // VTK 版本或单元类型下返回面流格式的歧义。
+            input->GetCell(cell_id, cell);
+            out_cells->InsertNextCell(cell->GetPointIds());
             // faceLocations 按单元索引，普通单元一律用空条目占位，
             // 保证多面体单元的面 id 列表与单元下标对齐；无多面体时跳过以免无用分配。
             if (input_has_polyhedra)

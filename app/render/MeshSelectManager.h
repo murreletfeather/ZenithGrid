@@ -62,8 +62,9 @@ public:
     /**
      * @brief 导出体选择：组件 id → 原始体 id；仅在体选择模式下有内容
      *
-     * 返回值是 solid_data_ 的原始单元 id，与 MeshPipelineData::hideSolids 同一 ID 空间；
-     * 体表面经 vtkGeometryFilter/vtkExtractGeometry 后仍以 vtkOriginalCellIds 保留该 id。
+     * 返回值是 solid_data_ 的原始单元 id（该网格恒等映射，故等于其单元下标），
+     * 与 MeshPipelineData::hideSolids 同一 ID 空间；体表面经
+     * vtkGeometryFilter/vtkExtractGeometry 后仍以 vtkOriginalCellIds 保留该 id。
      */
     std::unordered_map<Index, std::vector<vtkIdType>> selectedSolidsByComponent();
     void setHighlightVisible(bool visible);

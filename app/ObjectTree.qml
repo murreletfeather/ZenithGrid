@@ -446,7 +446,7 @@ Pane {
             emitComponentVisibility(componentId, nodeType)
     }
 
-    // 显示目标节点时同步恢复范围内的人工隐藏面，保留裁剪及范围外状态。
+    // 显示目标节点时同步恢复范围内的人工隐藏面和体，保留裁剪及范围外状态。
     function showNode(nodeId, depth, nodeType, componentId) {
         let idx = treeModel.findIndexByNodeId(nodeId, depth)
         if (!idx || !idx.valid) return

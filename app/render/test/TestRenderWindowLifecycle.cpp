@@ -476,7 +476,11 @@ TEST_CASE("Viewport orientation uploads its persistent texture only when pixels 
 TEST_CASE("QRenderWindow discards stale selection snapshots after mesh reload")
 {
     testApplication();
-    QRenderWindow item;
+    // queueSelection 为 protected：经子类 using 暴露，避免生产端测试开关。
+    struct InspectableRenderWindow : QRenderWindow {
+        using QRenderWindow::queueSelection;
+    };
+    InspectableRenderWindow item;
     int updates = 0;
     QObject::connect(&item, &QRenderWindow::selectedChanged, &item, [&updates] { ++updates; });
 
@@ -499,7 +503,7 @@ TEST_CASE("QRenderWindow discards stale selection snapshots after mesh reload")
     accepted->type = ElementEnum::Face;
     accepted->component_id = 7;
     accepted->ids = { 0, 1 };
-    item.enqueueSelectionForTest(accepted, { }, { }, { }, { });
+    item.queueSelection(accepted, { }, { }, { }, { }, item.selectionRevision());
     QCoreApplication::processEvents();
     REQUIRE(updates == baseline + 1);
     auto* published = item.selectedIDs();
@@ -511,8 +515,9 @@ TEST_CASE("QRenderWindow discards stale selection snapshots after mesh reload")
     stale->type = ElementEnum::Face;
     stale->component_id = 7;
     stale->ids = { 5 };
-    item.enqueueSelectionForTest(stale,
-        { { 7, { 5 } } }, { { 7, std::numeric_limits<std::uint64_t>::max() } }, { }, { });
+    item.queueSelection(stale,
+        { { 7, { 5 } } }, { { 7, std::numeric_limits<std::uint64_t>::max() } }, { }, { },
+        item.selectionRevision());
     QCoreApplication::processEvents();
     CHECK(updates == baseline + 1);
     published = item.selectedIDs();
@@ -522,7 +527,7 @@ TEST_CASE("QRenderWindow discards stale selection snapshots after mesh reload")
     CHECK(published->ids(1) == 1);
 
     // 组件已不在当前管线中同样整批拒绝，空快照也不能把已有选择清掉。
-    item.enqueueSelectionForTest(nullptr, { { 8, { 6 } } }, { { 8, 1 } }, { }, { });
+    item.queueSelection(nullptr, { { 8, { 6 } } }, { { 8, 1 } }, { }, { }, item.selectionRevision());
     QCoreApplication::processEvents();
     CHECK(updates == baseline + 1);
     published = item.selectedIDs();
