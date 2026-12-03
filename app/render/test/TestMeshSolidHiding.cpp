@@ -24,6 +24,7 @@
 #include <vtkUnsignedCharArray.h>
 
 #include <algorithm>
+#include <array>
 #include <string>
 #include <vector>
 
@@ -159,6 +160,13 @@ TEST_CASE("MeshPipelineData solid visibility preserves snapshots and reuses unch
     MeshPipelineData data;
     data.loadModelData(MakeMeshDataVtk(mesh));
     const auto original = data.createSnapshot();
+    // 体身份与面身份都必须保持 vtkIdTypeArray，避免拾取侧按原类型读取失败；
+    // 原始体 ID 必须与单元顺序一一对应，体隐藏与拾取才能共用同一 ID 空间。
+    const auto original_solid_ids = solidIdValues(original->original_solids);
+    REQUIRE(original_solid_ids.size() == static_cast<std::size_t>(original->original_solids->GetNumberOfCells()));
+    REQUIRE(!original_solid_ids.empty());
+    for (std::size_t i = 0; i < original_solid_ids.size(); ++i)
+        CHECK(original_solid_ids[i] == static_cast<vtkIdType>(i));
     REQUIRE(visibleSolidIds(original->solid_surface) == std::vector<vtkIdType>({ 0, 1 }));
 
     data.hideSolids({ 0, 0, -1, 2 });
@@ -225,6 +233,38 @@ TEST_CASE("MeshPipelineData keeps original solid ids after clipping")
     REQUIRE(visibleSolidIds(clipped->solid_surface) == std::vector<vtkIdType>({ 1 }));
 
     // 幸存体仍按原始 ID 1 隐藏；若 ID 被压缩为 0，这里会隐藏错误的体。
+    data.hideSolids({ 1 });
+    CHECK(data.createSnapshot()->solid_surface->GetNumberOfCells() == 0);
+}
+
+//! @brief 体范围筛选会压缩单元下标，人工隐藏仍须按原始体 ID 生效，并与裁剪组合。
+TEST_CASE("MeshPipelineData maps hidden solid ids onto filtered range output")
+{
+    MeshData mesh = MakeMeshData();
+    mesh.solid_attributes_["solid_value"] = { 0.0, 1.0 };
+    MeshPipelineData data;
+    data.loadModelData(MakeMeshDataVtk(mesh));
+
+    // 仅保留原始体 1：范围筛选输出只剩一个单元，其新下标为 0。
+    data.setScalarConfig(ScalarDisplayConfig { "solid_value", { }, std::array { 1.0, 1.0 } });
+    REQUIRE(visibleSolidIds(data.createSnapshot()->solid_surface) == std::vector<vtkIdType>({ 1 }));
+
+    // 隐藏范围外的原始体 0 不应影响结果；若按压缩下标隐藏，会误删体 1。
+    data.hideSolids({ 0 });
+    CHECK(visibleSolidIds(data.createSnapshot()->solid_surface) == std::vector<vtkIdType>({ 1 }));
+
+    // 隐藏原始体 1 必须命中范围输出中的唯一单元。
+    data.hideSolids({ 1 });
+    CHECK(data.createSnapshot()->solid_surface->GetNumberOfCells() == 0);
+
+    // 恢复后叠加裁剪：平面只保留 x >= 2 的楔体，幸存体仍保持原始 ID 1。
+    data.showAllSolids();
+    MeshClipPlane plane;
+    plane.enabled = true;
+    plane.origin = { 2.0, 0.0, 0.0 };
+    plane.normal = { -1.0, 0.0, 0.0 };
+    data.setClipPlane(plane);
+    CHECK(visibleSolidIds(data.createSnapshot()->solid_surface) == std::vector<vtkIdType>({ 1 }));
     data.hideSolids({ 1 });
     CHECK(data.createSnapshot()->solid_surface->GetNumberOfCells() == 0);
 }

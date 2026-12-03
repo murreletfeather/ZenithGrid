@@ -13,6 +13,7 @@
 #include "GeometryDataVtk.h"
 #include "Selection.h" // ElementEnum::Type
 
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
@@ -27,15 +28,15 @@ namespace session {
 struct ModelSummary {
     Index model_id { -1 };
     std::string name; //> 模型名称（UTF-8）
-    int component_count { 0 };
+    int component_count { 0 }; //!< 底层组件总数
 };
 
 /** @brief 组件摘要（componentSummaries 条目） */
 struct ComponentSummary {
     Index component_id { -1 };
     std::string name;
-    bool has_mesh { false };
-    bool has_geometry { false };
+    bool has_mesh { false }; //!< 是否持有 MeshData 对象，不校验网格内容
+    bool has_geometry { false }; //!< 是否持有 GeometryData 对象，不要求 rootShape 非空
     Index material_id { -1 };
 };
 
@@ -65,6 +66,13 @@ struct AttributeInfo {
     std::string type_name; //> 实体类型展示名（点/边/面/体）
     int attr_type { 0 }; //> 属性表序号（点 0、边 1、面 2、体 3）
     int component_count { 0 }; //> 分量数（按元组大小换算）
+};
+
+/** @brief 原始分布的计数及归箱边界；必要时边界用相对原点的偏移表示。 */
+struct ScalarHistogram {
+    std::vector<double> edges;
+    std::vector<std::uint64_t> counts;
+    std::optional<double> origin;
 };
 
 /**
@@ -108,6 +116,8 @@ public:
     GeometrySummary geometrySummary(Index component_id) const;
     //! @brief 组件网格的全部属性渲染条目（四张属性表顺序遍历；属性名/类型查询复用本条目）
     std::vector<AttributeInfo> componentAttributeInfos(Index component_id) const;
+    /** @brief 按点、边、面、体顺序统计首个有效同名单值属性；忽略非有限值，无有效值时返回空。 */
+    std::optional<ScalarHistogram> scalarHistogram(Index component_id, const std::string& attribute) const;
 
     // —— 几何局部 id -> 全局 id ——
     std::optional<GeomFaceId> resolveGeometryFaceLocalId(Index component_id, int local_face_id) const;

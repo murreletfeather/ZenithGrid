@@ -100,6 +100,13 @@ precess_test_link_libraries(TestMeshFaceHiding vtkPart TestDeps
 )
 vtk_module_autoinit(TARGETS TestMeshFaceHiding MODULES VTK::RenderingOpenGL2 VTK::InteractionStyle VTK::CommonColor VTK::RenderingCore VTK::RenderingUI VTK::FiltersGeometry VTK::FiltersExtraction)
 
+# 范围参数与管线回归不创建窗口，纳入常规 CTest。
+precess_add_test(TestScalarRenderRange TestScalarRenderRange.cpp)
+precess_test_link_libraries(TestScalarRenderRange vtkPart TestDeps
+    VTK::FiltersGeometry VTK::FiltersExtraction
+)
+vtk_module_autoinit(TARGETS TestScalarRenderRange MODULES VTK::FiltersGeometry VTK::FiltersExtraction)
+
 # TestMeshSolidHiding（体隐藏/隔离：SolidHideFilter 过滤链、裁剪后体身份、快照与线框缓存复用）
 precess_add_test(TestMeshSolidHiding TestMeshSolidHiding.cpp)
 precess_test_link_libraries(TestMeshSolidHiding vtkPart TestDeps
@@ -121,4 +128,23 @@ precess_test_link_libraries(TestRenderWindowLifecycle renderQml vtkPart modelQml
 )
 vtk_module_autoinit(TARGETS TestRenderWindowLifecycle MODULES
     VTK::GUISupportQtQuick VTK::RenderingOpenGL2 VTK::InteractionStyle
+)
+
+# 通过离屏渲染控制器验证真实调度队列，不显示原生窗口。
+precess_add_test(TestRenderWindowMeshUpdates TestRenderWindowMeshUpdates.cpp)
+precess_test_link_libraries(TestRenderWindowMeshUpdates renderQml vtkPart modelQml TestDeps
+    Qt6::Quick VTK::GUISupportQtQuick VTK::RenderingOpenGL2 VTK::InteractionStyle
+)
+vtk_module_autoinit(TARGETS TestRenderWindowMeshUpdates MODULES
+    VTK::GUISupportQtQuick VTK::RenderingOpenGL2 VTK::InteractionStyle
+)
+
+# 曲面显示精细度覆盖双向网格重建、固定拾取缓存与显示数据刷新。
+precess_add_test(TestGeometrySurfacePrecision TestGeometrySurfacePrecision.cpp)
+precess_test_link_libraries(TestGeometrySurfacePrecision vtkPart spdlog::spdlog
+    VTK::RenderingCore VTK::RenderingOpenGL2 VTK::FiltersGeometry
+    TKIVtk TKPrim TKBRep TKGeomBase TKMath TKernel TKTopAlgo
+)
+vtk_module_autoinit(TARGETS TestGeometrySurfacePrecision MODULES
+    VTK::RenderingCore VTK::RenderingOpenGL2 VTK::FiltersGeometry
 )
