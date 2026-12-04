@@ -371,12 +371,17 @@ void MeshPipelineData::setCellTypeVisibility(int dimension, int type, bool visib
     if ((dimension != 2 && dimension != 3) || type < -1 || type > 255)
         return;
     auto& hidden = dimension == 2 ? hidden_face_types_ : hidden_solid_types_;
-    const auto old_hidden = hidden;
+    // 整组恢复也要清掉当前网格中暂时不存在的类型。
+    if (type == -1 && visible) {
+        dirty_ |= !hidden.empty();
+        hidden.clear();
+        return;
+    }
     const auto set_type = [&](int cell_type) {
         if (visible)
-            hidden.erase(cell_type);
+            dirty_ |= hidden.erase(cell_type) != 0;
         else
-            hidden.insert(cell_type);
+            dirty_ |= hidden.insert(cell_type).second;
     };
     if (type >= 0)
         set_type(type);
@@ -389,7 +394,6 @@ void MeshPipelineData::setCellTypeVisibility(int dimension, int type, bool visib
                 set_type(cell_type);
         }
     }
-    dirty_ |= hidden != old_hidden;
 }
 
 void MeshPipelineData::showAllCellTypes()
@@ -650,8 +654,7 @@ void MeshPipelineData::rebuildOutputs()
         }
         return output;
     };
-    const auto typed_solids = filter_solid_types(solid_data_);
-    const auto visible_solids = range_solids == solid_data_ ? typed_solids : filter_solid_types(range_solids);
+    const auto visible_solids = filter_solid_types(range_solids);
     vtkPolyData* edges = range_edges;
     vtkUnstructuredGrid* solids = visible_solids;
     if (clip_.enabled) {
@@ -677,6 +680,8 @@ void MeshPipelineData::rebuildOutputs()
     if (prepared_ && prepared_->source == source_ && prepared_->hidden_solid_types == hidden_solid_types_) {
         internal_edges = prepared_->solid_internal_edges;
     } else {
+        // 内部线框沿用原始体，不受标量范围筛选影响，只在重建时额外提取。
+        const auto typed_solids = range_solids == solid_data_ ? visible_solids : filter_solid_types(solid_data_);
         vtkNew<vtkExtractEdges> extractor;
         extractor->SetInputData(typed_solids);
         // 保留输入点集及身份数组，不按坐标合并；拾取时经身份数组还原组件点 ID。
@@ -716,6 +721,9 @@ std::shared_ptr<const MeshDataSnapshot> MeshPipelineData::createSnapshot()
     snapshot->revision = ++revision_;
     snapshot->visible = visible_;
     snapshot->edges_visible = edges_visible_;
+    // 绘制和拾取共用可见边输出；保留已准备的边数据供重新显示。
+    if (!edges_visible_)
+        snapshot->visible_edges = vtkSmartPointer<vtkPolyData>::New();
     snapshot->clip = clip_;
     snapshot->scalar_config = scalar_config_;
     return snapshot;

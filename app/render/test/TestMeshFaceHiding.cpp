@@ -215,7 +215,7 @@ TEST_CASE("Independent edge visibility preserves face and solid outlines", "[mes
     const auto original = data.createSnapshot();
     actor->applyDataSnapshot(original);
     MeshActorSelectOp op(actor);
-    REQUIRE(op.getEdgeActor().GetVisibility());
+    REQUIRE(original->visible_edges->GetNumberOfLines() > 0);
 
     AttributeOperator attributes(actor.get());
     actor->setRenderStrategy(std::make_unique<AttriRenderStrategyVector>());
@@ -229,7 +229,9 @@ TEST_CASE("Independent edge visibility preserves face and solid outlines", "[mes
     data.setCellTypeVisibility(1, -1, false);
     const auto hidden = data.createSnapshot();
     actor->applyDataSnapshot(hidden);
-    CHECK_FALSE(op.getEdgeActor().GetVisibility());
+    CHECK_FALSE(hidden->mesh_outputs_rebuilt);
+    CHECK(hidden->visible_edges->GetNumberOfLines() == 0);
+    CHECK(hidden->original_edges->GetNumberOfLines() == original->visible_edges->GetNumberOfLines());
     CHECK(op.getFaceActor().GetVisibility());
     CHECK(op.getSolidActor().GetVisibility());
     CHECK(vtkActor::SafeDownCast(&op.getFaceActor())->GetProperty()->GetEdgeVisibility());
@@ -241,14 +243,16 @@ TEST_CASE("Independent edge visibility preserves face and solid outlines", "[mes
     CHECK(glyph->GetInput()->GetNumberOfPoints() == 0);
 
     data.loadModelData(MakeMeshDataVtk(mesh));
-    actor->applyDataSnapshot(data.createSnapshot());
-    CHECK_FALSE(op.getEdgeActor().GetVisibility());
+    const auto reloaded = data.createSnapshot();
+    actor->applyDataSnapshot(reloaded);
+    CHECK(reloaded->visible_edges->GetNumberOfLines() == 0);
     REQUIRE(glyph->GetNumberOfInputConnections(0) == 1);
     glyph->Update();
     CHECK(glyph->GetInput()->GetNumberOfPoints() == 0);
     data.setCellTypeVisibility(1, -1, true);
-    actor->applyDataSnapshot(data.createSnapshot());
-    CHECK(op.getEdgeActor().GetVisibility());
+    const auto shown = data.createSnapshot();
+    actor->applyDataSnapshot(shown);
+    CHECK(shown->visible_edges->GetNumberOfLines() == original->visible_edges->GetNumberOfLines());
     glyph->Update();
     CHECK(glyph->GetInput()->GetNumberOfPoints() == all_arrows);
 }
@@ -294,6 +298,44 @@ TEST_CASE("Other 2D records use their own filter and leave independent edges alo
     mapper->Update();
     CHECK(mapper->GetInput()->GetNumberOfCells() == 0);
     CHECK(snapshot->visible_edges->GetNumberOfLines() == 1);
+}
+
+TEST_CASE("Showing a mesh dimension clears hidden types absent from the current mesh", "[mesh-types]")
+{
+    auto mesh = MakeMeshData();
+    auto reduced = mesh.clone();
+    reduced->face_vertices_.resize(4);
+    reduced->face_vertices_offset_ = { 0, 4 };
+    reduced->solid_types_.resize(1);
+    reduced->solid_vertices_.resize(8);
+    reduced->solid_vertices_offset_ = { 0, 8 };
+    reduced->solid_faces_offset_ = { 0, 0 };
+
+    MeshPipelineData data;
+    data.loadModelData(MakeMeshDataVtk(mesh));
+    const auto original = data.createSnapshot();
+    data.setCellTypeVisibility(1, -1, false);
+    data.setCellTypeVisibility(2, VTK_TRIANGLE, false);
+    data.setCellTypeVisibility(3, VTK_WEDGE, false);
+    data.loadModelData(MakeMeshDataVtk(*reduced));
+
+    // 三角形和楔体暂时缺席，整组恢复也要清掉对应维度中的旧隐藏记录。
+    int dimension = 2;
+    SECTION("show all 2D") {}
+    SECTION("show all 3D") { dimension = 3; }
+    data.setCellTypeVisibility(dimension, -1, false);
+    data.setCellTypeVisibility(dimension, -1, true);
+    const auto shown = data.createSnapshot();
+    CHECK(shown->hidden_face_types == (dimension == 2 ? std::set<int> {} : std::set<int> { VTK_TRIANGLE }));
+    CHECK(shown->hidden_solid_types == (dimension == 3 ? std::set<int> {} : std::set<int> { VTK_WEDGE }));
+    CHECK_FALSE(shown->edges_visible);
+
+    data.loadModelData(MakeMeshDataVtk(mesh));
+    const auto restored = data.createSnapshot();
+    if (dimension == 2)
+        CHECK(faceIdValues(restored->visible_faces) == faceIdValues(original->visible_faces));
+    else
+        CHECK(restored->solid_surface->GetNumberOfCells() == original->solid_surface->GetNumberOfCells());
 }
 
 TEST_CASE("Mesh cell types compose with manual hiding, clipping, IDs and vector display", "[mesh-types]")

@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "QModelQuery.h"
+#include "SessionQuery.h"
 
 class QTimer;
 
@@ -38,7 +39,6 @@ struct TreeNode {
     int nodeId = -1;
     NodeType nodeType = NodeType::Component;
     bool isVisible = true;
-    int dimension = 0;
     int cellType = -1;
     QVector<TreeNode*> children;
     TreeNode* parent = nullptr;
@@ -89,7 +89,7 @@ public:
     Q_INVOKABLE QModelIndex findIndexByNodeId(int nodeId, int depth) const;
     //! @brief 按输入顺序批量查找组件行，未入树的组件返回无效索引。
     Q_INVOKABLE QVariantList findComponentIndexes(const QList<int>& componentIds) const;
-    //! @brief 向查询中的全部模型发显隐请求，不依赖展示树刷新或提前修改展示副本。
+    //! @brief 按模型发送全部节点的显隐请求，不提前修改展示副本。
     Q_INVOKABLE void requestAllVisibility(bool visible);
     /** @brief 模型通知使指定组件的类型统计缓存失效。 */
     Q_INVOKABLE void invalidateMeshCellTypeCounts(Index component_id);
@@ -123,8 +123,7 @@ private:
         int edge_count = 0;
         int face_count = 0;
         int solid_count = 0;
-        QVariantList face_types;
-        QVariantList solid_types;
+        session::MeshCellTypeCounts cell_types;
     };
     struct GeometryNodeInfo {
         int vertex_count = 0;
@@ -183,14 +182,13 @@ private:
     void syncComponentNode(TreeNode* node, const ComponentNodeInfo& info);
     void syncMeshNode(TreeNode* node, const MeshNodeInfo& info);
     /** @brief 在同一维度内按单元类型协调叶节点，保留未移除节点的身份和持久索引。 */
-    void syncCellTypeChildren(TreeNode* group, const QVariantList& type_counts);
+    void syncCellTypeChildren(TreeNode* group, const std::map<int, Index>& type_counts);
     void syncGeometryNode(TreeNode* node, const GeometryNodeInfo& info);
 
     struct CountChildSpec {
         TreeNode::NodeType type;
         const char* name;
         int count = 0;
-        int dimension = 0;
     };
     void syncCountChildren(TreeNode* node, std::span<const CountChildSpec> specs);
 
@@ -204,6 +202,8 @@ private:
     void reconcileAllFromQuery();
     //! @brief 重建渲染回传使用的组件查找缓存；结构对账不依赖该索引。
     void rebuildComponentLookup();
+    /** @brief 定时处理已合并的树刷新请求。 */
+    void flushPendingRefresh();
 
     TreeNode* rootNode = nullptr;
     QModelQuery* modelQuery_ = nullptr;
@@ -213,7 +213,7 @@ private:
     bool refreshing_ = false;
     //! @brief GUI 管线回传的显隐结果；缺省为可见。
     std::unordered_map<Index, SubVisibility> sub_visibility_;
-    std::map<Index, QVariantMap> mesh_cell_type_counts_; //> 仅在类型统计缓存缺失时扫描单元
+    std::map<Index, session::MeshCellTypeCounts> mesh_cell_type_counts_; //> 仅在类型统计缓存缺失时扫描单元
     //! @brief 渲染回传的组件节点查找缓存；仅用于显隐同步，不参与结构权威。
     std::unordered_map<Index, TreeNode*> component_lookup_;
 };

@@ -451,7 +451,7 @@ TEST_CASE("Actual QML controls mesh cell types and retains counts, state and exp
 }
 
 //! @brief 全局请求覆盖未入树模型；相同查询保留回传，切换查询隔离过滤与统计。
-TEST_CASE("TreeModel scopes cell-type state and global visibility to the query", "[QML][visibility][mesh-types]")
+TEST_CASE("TreeModel scopes cell-type state to the query and bulk visibility to existing rows", "[QML][visibility][mesh-types]")
 {
     application();
     // 两个独立模型层使用相同组件身份，但三角形数量不同。
@@ -484,24 +484,15 @@ TEST_CASE("TreeModel scopes cell-type state and global visibility to the query",
     REQUIRE(component_a == 0);
     REQUIRE(component_b == component_a);
     {
-        // 展示树尚未刷新时，全局显隐仍必须作用于查询中已存在的模型。
+        // 全局显隐按已有模型行分发，查询中还未入树的模型不会收到请求。
         REQUIRE(tree.rowCount() == 0);
         int requests = 0;
-        bool expected_visible = false;
         const auto connection = QObject::connect(&tree, &TreeModel::visibilityRequested, &tree,
-            [&](int node_type, int object_id, bool visible) {
-                CHECK(node_type == static_cast<int>(TreeNode::NodeType::Model));
-                CHECK(object_id == query_a.findModelIdByComponent(component_a));
-                CHECK(visible == expected_visible);
-                ++requests;
-            });
+            [&] { ++requests; });
         const auto disconnect = qScopeGuard([&] { QObject::disconnect(connection); });
         tree.requestAllVisibility(false);
-        CHECK(requests == 1);
-        expected_visible = true;
         tree.requestAllVisibility(true);
-        CHECK(requests == 2);
-        CHECK(tree.rowCount() == 0);
+        CHECK(requests == 0);
     }
     tree.syncComponentVisibility(component_a, false, false, { 5 }, { });
     REQUIRE(tree.refresh());

@@ -131,7 +131,7 @@ void MeshActor::applyDataSnapshot(std::shared_ptr<const MeshDataSnapshot> snapsh
     face_mapper_->Modified();
     // 裁剪可能让体表面从全三角面变为包含四边形，同步更新内部对角线的屏蔽逻辑。
     solid_mapper_->Modified();
-    if (reloaded || display_changed || (previous && previous->edges_visible != data.edges_visible))
+    if (reloaded || display_changed)
         applyStyle();
     if (previous)
         AttributeOperator(this).updateGlyphInput(*previous);
@@ -271,9 +271,6 @@ void MeshActor::applyStyle()
     default:
         break;
     }
-    // 1D 只控制独立线段，面和体的轮廓继续按当前样式绘制。
-    if (data_snapshot_ && !data_snapshot_->edges_visible)
-        edge_actor_->VisibilityOff();
 }
 
 TopologyDiagnosticActor& MeshActor::topologyDiagnostics()

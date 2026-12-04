@@ -238,6 +238,51 @@ SelectionVtk FaceSelectorHighlight::get()
     return back_selection;
 }
 
+void FaceSelectorHighlight::retainVisibleSelection(vtkPolyData* previous_faces, vtkPolyData*)
+{
+    if (!previous_faces || selections_.empty())
+        return;
+    auto* previous_ids = vtkIdTypeArray::SafeDownCast(previous_faces->GetCellData()->GetArray("PrecessFaceIds"));
+    auto* face_actor = vtkActor::SafeDownCast(&select_op_.getFaceActor());
+    auto* mapper = face_actor ? vtkPolyDataMapper::SafeDownCast(face_actor->GetMapper()) : nullptr;
+    if (mapper)
+        mapper->Update();
+    auto* current = mapper ? mapper->GetInput() : nullptr;
+    auto* current_ids = current ? vtkIdTypeArray::SafeDownCast(current->GetCellData()->GetArray("PrecessFaceIds")) : nullptr;
+    if (!previous_ids || !current_ids) {
+        selections_.clear();
+        return;
+    }
+    // 面的身份数组未变时，渲染下标仍可直接使用。
+    if (previous_ids == current_ids)
+        return;
+
+    // 只为已选中的原始面建立映射，避免额外保存整份网格的反向下标表。
+    std::unordered_map<vtkIdType, vtkIdType> rows;
+    for (auto old_row : selections_) {
+        if (old_row >= 0 && old_row < previous_ids->GetNumberOfValues())
+            rows.try_emplace(previous_ids->GetValue(old_row), -1);
+    }
+    auto remaining = rows.size();
+    for (vtkIdType row = 0; row < current_ids->GetNumberOfValues() && remaining > 0; ++row) {
+        const auto found = rows.find(current_ids->GetValue(row));
+        if (found != rows.end() && found->second == -1) {
+            found->second = row;
+            --remaining;
+        }
+    }
+    std::vector<vtkIdType> retained;
+    retained.reserve(selections_.size());
+    for (auto old_row : selections_) {
+        if (old_row < 0 || old_row >= previous_ids->GetNumberOfValues())
+            continue;
+        const auto row = rows.at(previous_ids->GetValue(old_row));
+        if (row >= 0)
+            retained.push_back(row);
+    }
+    selections_ = std::move(retained);
+}
+
 void FaceSelectorHighlight::clear()
 {
     disableHighlight();
@@ -262,7 +307,7 @@ void FaceSelectorHighlight::enableHighlight()
     auto* mapper = vtkPolyDataMapper::SafeDownCast(face_actor->GetMapper());
     if (!mapper)
         return;
-    // 数据更新前由外部清空选择；高亮直接提取当前渲染下标，无需反向查询。
+    // 选择已对应当前输出下标，高亮直接提取这些面。
     mapper->Update();
     auto* poly = mapper->GetInput();
     if (!poly)

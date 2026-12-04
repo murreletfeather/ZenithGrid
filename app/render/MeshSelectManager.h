@@ -56,12 +56,13 @@ public:
      *
      * 仅供面选择模式：FaceSelectorHighlight 内部保存当前渲染面下标，
      * 导出时通过 PrecessFaceIds 转换为原模型面 ID。
-     * 外部更新可能改变面下标的数据前，负责在渲染线程清空选择。
+     * 类型切换后重映射保留的面下标，其余可能改变面下标的数据更新仍在渲染线程清空选择。
      * @return component_id → 原模型面 id 列表；非面选择模式返回空表
      */
     std::unordered_map<Index, std::vector<vtkIdType>> selectedFacesByComponent();
     void setHighlightVisible(bool visible);
-    void setHighlightVisible(Index component_id, bool visible);
+    /** @brief 刷新指定组件的高亮；按重建前的面或关闭前的独立边校正选区。 */
+    void setHighlightVisible(Index component_id, bool visible, vtkPolyData* previous_faces, vtkPolyData* hidden_independent_edges);
 
 private:
     SelectorHighlight* getOrCreateSelector(Index component_id);

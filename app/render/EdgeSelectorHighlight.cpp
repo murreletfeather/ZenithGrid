@@ -11,7 +11,9 @@
 #include <spdlog/spdlog.h>
 #include <utility>
 #include <vtkCell.h>
+#include <vtkCellArrayIterator.h>
 #include <vtkCellType.h>
+#include <vtkDataSetAttributes.h>
 #include <vtkHardwarePicker.h>
 #include <vtkIdTypeArray.h>
 #include <vtkLine.h>
@@ -21,6 +23,7 @@
 #include <vtkPolyDataMapper.h>
 #include <vtkProperty.h>
 #include <vtkRenderer.h>
+#include <vtkUnsignedCharArray.h>
 
 namespace {
 std::array<vtkIdType, 2> _find_selected_edge(vtkHardwarePicker& picker, vtkCell& picked_cell, vtkPolyData& pickedPoly)
@@ -61,7 +64,37 @@ bool _is_selected(std::array<vtkIdType, 2> v_local_id, const std::optional<std::
     return false;
 }
 
-//! @brief 无序化端点对（min,max）的哈希，供框选端点对集合用
+/** @brief 将渲染端点还原为排序后的原始点 ID 对，供跨输出匹配。 */
+std::optional<std::pair<vtkIdType, vtkIdType>> originalEdgeEndpoints(vtkIdType p0, vtkIdType p1, vtkIdTypeArray* original_ids)
+{
+    if (original_ids && (p0 < 0 || p1 < 0
+            || p0 >= original_ids->GetNumberOfTuples() || p1 >= original_ids->GetNumberOfTuples()))
+        return std::nullopt;
+    const auto a = original_ids ? original_ids->GetValue(p0) : p0;
+    const auto b = original_ids ? original_ids->GetValue(p1) : p1;
+    if (a < 0 || b < 0)
+        return std::nullopt;
+    return std::pair { std::min(a, b), std::max(a, b) };
+}
+
+/** @brief 遍历单元的边，同时提供渲染端点下标和用于匹配的原始端点对。 */
+void forEachCellEdge(vtkCell& cell, vtkIdTypeArray* original_ids, const auto& visit)
+{
+    // 线单元本身就是边，面单元用 VTK 的边连通性提取端点。
+    const bool line = cell.GetCellType() == VTK_LINE;
+    const int edge_count = line ? 1 : cell.GetNumberOfEdges();
+    for (int i = 0; i < edge_count; ++i) {
+        auto* edge = line ? &cell : cell.GetEdge(i);
+        if (!edge || edge->GetNumberOfPoints() < 2)
+            continue;
+        const auto p0 = edge->GetPointId(0);
+        const auto p1 = edge->GetPointId(1);
+        if (const auto endpoints = originalEdgeEndpoints(p0, p1, original_ids))
+            visit(p0, p1, *endpoints);
+    }
+}
+
+//! @brief 无序化端点对（min,max）的哈希，供边选择集合用
 struct EdgePairHash {
     std::size_t operator()(const std::pair<vtkIdType, vtkIdType>& p) const
     {
@@ -90,6 +123,60 @@ EdgeSelectorHighlight::EdgeSelectorHighlight(vtkRenderer& renderer, vtkPartition
 EdgeSelectorHighlight::~EdgeSelectorHighlight()
 {
     highlight_data_->SetPartition(partition_id_, nullptr);
+}
+
+void EdgeSelectorHighlight::retainVisibleSelection(vtkPolyData*, vtkPolyData* hidden_independent_edges)
+{
+    if (selections_.empty())
+        return;
+    std::unordered_set<std::pair<vtkIdType, vtkIdType>, EdgePairHash> hidden;
+    for (const auto& edge : selections_)
+        hidden.insert(std::minmax(edge.endpoints[0], edge.endpoints[1]));
+
+    // 关闭 1D 时只处理原来可见的独立边，切换样式前选中的体内边无需重新核对。
+    if (hidden_independent_edges) {
+        decltype(hidden) candidates;
+        auto* original_ids = vtkIdTypeArray::SafeDownCast(
+            hidden_independent_edges->GetPointData()->GetArray("vtkOriginalPointIds"));
+        // 用独立迭代器读取旧快照发布的只读连通性。
+        auto lines = vtk::TakeSmartPointer(hidden_independent_edges->GetLines()->NewIterator());
+        for (lines->GoToFirstCell(); !lines->IsDoneWithTraversal() && !hidden.empty(); lines->GoToNextCell()) {
+            vtkIdType size = 0;
+            const vtkIdType* points = nullptr;
+            lines->GetCurrentCell(size, points);
+            if (size != 2)
+                continue;
+            if (const auto endpoints = originalEdgeEndpoints(points[0], points[1], original_ids);
+                endpoints && hidden.erase(*endpoints))
+                candidates.insert(*endpoints);
+        }
+        hidden.swap(candidates);
+        if (hidden.empty())
+            return;
+    }
+
+    // 仍可从面或体的可见轮廓取得的端点对继续保留。
+    for (auto* poly : select_op_.cellTypeSelectionData()) {
+        if (!poly)
+            continue;
+        auto* original_ids = vtkIdTypeArray::SafeDownCast(poly->GetPointData()->GetArray("vtkOriginalPointIds"));
+        auto* ghosts = poly->GetCellGhostArray();
+        for (vtkIdType id = 0; id < poly->GetNumberOfCells() && !hidden.empty(); ++id) {
+            if (ghosts && (ghosts->GetValue(id) & vtkDataSetAttributes::HIDDENCELL))
+                continue;
+            auto* cell = poly->GetCell(id);
+            if (!cell)
+                continue;
+            forEachCellEdge(*cell, original_ids, [&](vtkIdType, vtkIdType, const auto& endpoints) {
+                hidden.erase(endpoints);
+            });
+        }
+        if (hidden.empty())
+            return;
+    }
+    std::erase_if(selections_, [&](const SelectedEdge& edge) {
+        return hidden.contains(std::minmax(edge.endpoints[0], edge.endpoints[1]));
+    });
 }
 
 void EdgeSelectorHighlight::clear()
@@ -256,42 +343,16 @@ void EdgeSelectorHighlight::selectArea(
             vtkCell* cell = poly->GetCell(cell_id);
             if (!cell)
                 continue;
-            // 线 cell 本身就是边；面 cell 经 GetEdge 拆边
-            const bool is_line = cell->GetCellType() == VTK_LINE;
-            for (int e = 0; e < (is_line ? 1 : cell->GetNumberOfEdges()); ++e) {
-                vtkIdList* pt_ids = nullptr;
-                if (is_line) {
-                    pt_ids = cell->GetPointIds();
-                } else {
-                    vtkCell* edge_cell = cell->GetEdge(e);
-                    if (!edge_cell)
-                        continue;
-                    pt_ids = edge_cell->GetPointIds();
-                }
-                if (!pt_ids || pt_ids->GetNumberOfIds() < 2)
-                    continue;
-                const vtkIdType rp0 = pt_ids->GetId(0);
-                const vtkIdType rp1 = pt_ids->GetId(1);
+            forEachCellEdge(*cell, orig_pt_ids, [&](vtkIdType p0, vtkIdType p1, const auto& endpoints) {
                 double pp0[3], pp1[3];
-                poly->GetPoint(rp0, pp0);
-                poly->GetPoint(rp1, pp1);
+                poly->GetPoint(p0, pp0);
+                poly->GetPoint(p1, pp1);
                 // 线段与框相交即选中（端点落入或穿过矩形均算），无需框到端点
-                if (!area_pick::isScreenSegmentIntersectsBox(renderer_, target,
+                if (area_pick::isScreenSegmentIntersectsBox(renderer_, target,
                         pp0[0], pp0[1], pp0[2], pp1[0], pp1[1], pp1[2],
                         xmin, ymin, xmax, ymax))
-                    continue;
-                vtkIdType p0 = rp0, p1 = rp1;
-                if (orig_pt_ids) {
-                    if (rp0 < 0 || rp0 >= orig_pt_ids->GetNumberOfTuples()
-                        || rp1 < 0 || rp1 >= orig_pt_ids->GetNumberOfTuples())
-                        continue;
-                    p0 = orig_pt_ids->GetValue(rp0);
-                    p1 = orig_pt_ids->GetValue(rp1);
-                }
-                if (p0 < 0 || p1 < 0)
-                    continue;
-                picked_edge_set.insert({ std::min(p0, p1), std::max(p0, p1) });
-            }
+                    picked_edge_set.insert(endpoints);
+            });
         }
     };
 

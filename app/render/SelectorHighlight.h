@@ -70,6 +70,8 @@ public:
      */
     virtual void enableHighlight() = 0;
     virtual SelectionVtk get() = 0;
+    /** @brief 类型显隐后校正选区；旧面用于重映射，关闭前的 1D 数据用于限定被取消的边。 */
+    virtual void retainVisibleSelection(vtkPolyData* previous_faces, vtkPolyData* hidden_independent_edges) = 0;
 };
 
 class FaceSelectorHighlight : public SelectorHighlight {
@@ -91,6 +93,7 @@ public:
     void disableHighlight() override;
     void enableHighlight() override;
     SelectionVtk get() override;
+    void retainVisibleSelection(vtkPolyData* previous_faces, vtkPolyData*) override;
 
     /**
      * @brief 设置面选择的扩散开关和角度阈值
@@ -119,7 +122,7 @@ private:
     MeshActorSelectOp select_op_;
     vtkPartitionedDataSet* highlight_data_;
     unsigned int partition_id_;
-    std::vector<vtkIdType> selections_; //> 当前渲染面下标，外部更新数据前必须清空
+    std::vector<vtkIdType> selections_; //> 当前渲染面下标，面输出重建后需要还原或清空
     FaceSelectionSpreadOptions spread_options_;
     FaceSpreadCache spread_cache_;
     vtkSmartPointer<vtkPolyData> selections_poly_;
@@ -145,6 +148,7 @@ public:
     void disableHighlight() override;
     void enableHighlight() override;
     SelectionVtk get() override;
+    void retainVisibleSelection(vtkPolyData*, vtkPolyData* hidden_independent_edges) override;
 
 private:
     //! @brief 选中的一条边：端点对用于高亮，edge_id 记录稳定局部边 id
@@ -182,6 +186,11 @@ public:
     void disableHighlight() override;
     void enableHighlight() override;
     SelectionVtk get() override;
+    /** @brief 从体选区移除已关闭的单元类型。 */
+    void retainVisibleSelection(vtkPolyData*, vtkPolyData*) override
+    {
+        select_op_.retainVisibleSolids(*selected_ids_);
+    }
 
 private:
     vtkRenderer* renderer_;
@@ -213,6 +222,11 @@ public:
     void disableHighlight() override;
     void enableHighlight() override;
     SelectionVtk get() override;
+    /** @brief 从点选区移除失去可见单元引用的点。 */
+    void retainVisibleSelection(vtkPolyData*, vtkPolyData*) override
+    {
+        select_op_.retainVisibleVertices(*selected_ids_);
+    }
     void selectPickedPoint(vtkDataSet* picked_data_set, vtkIdType picked_point_id, SelectOp op = SelectOp::Toggle);
 
 private:

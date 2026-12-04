@@ -271,6 +271,13 @@ void AttributeOperator::updateGlyphInput(const MeshDataSnapshot& previous)
     if (!mapper->GetNumberOfInputConnections(0))
         return;
     const auto& current = *mesh_actor_->data_snapshot_;
+    const bool reloaded = previous.generation != current.generation;
+    const bool edges_changed = previous.edges_visible != current.edges_visible;
+    const bool faces_changed = previous.hidden_face_types != current.hidden_face_types;
+    const bool solids_changed = previous.hidden_solid_types != current.hidden_solid_types;
+    if (!reloaded && !edges_changed && !faces_changed && !solids_changed)
+        return;
+
     auto* glyph = vtkGlyph3D::SafeDownCast(mapper->GetInputAlgorithm());
     auto* input = glyph ? vtkPolyData::SafeDownCast(glyph->GetInput()) : nullptr;
     auto* vectors = input ? input->GetPointData()->GetVectors() : nullptr;
@@ -279,18 +286,18 @@ void AttributeOperator::updateGlyphInput(const MeshDataSnapshot& previous)
 
     // 重载时按新网格重新解析同名属性，沿用这组箭头的缩放。
     const std::string name = vectors->GetName();
-    if (previous.generation != current.generation) {
+    if (reloaded) {
         mesh_actor_->renderAttribute(name, { { "glyph_scale", glyph->GetScaleFactor() } });
         return;
     }
 
     // 同一网格只替换受影响的输入，其他类型的箭头继续使用原有数据。
     const auto attribute = findScalarAttribute(name, getFacePointData(), getEdgeCellData(), getFaceCellData(), getSolidCellData());
-    if (attribute.type == ElementType::EDGE && previous.edges_visible != current.edges_visible)
+    if (edges_changed && attribute.type == ElementType::EDGE)
         glyph->SetInputData(getEdgeGlyphInput(name));
-    else if (attribute.type == ElementType::FACE && previous.hidden_face_types != current.hidden_face_types)
+    else if (faces_changed && attribute.type == ElementType::FACE)
         glyph->SetInputData(getFaceGlyphInput(name));
-    else if (attribute.type == ElementType::SOLID && previous.hidden_solid_types != current.hidden_solid_types)
+    else if (solids_changed && attribute.type == ElementType::SOLID)
         glyph->SetInputData(getSolidGlyphInput(name));
 }
 

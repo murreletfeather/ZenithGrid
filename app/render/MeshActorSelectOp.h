@@ -1,5 +1,6 @@
 #ifndef MESH_ACTOR_SELECT_OP_H
 #define MESH_ACTOR_SELECT_OP_H
+#include <array>
 #include <memory>
 #include <optional>
 #include <vtkSmartPointer.h>
@@ -44,6 +45,13 @@ public:
     vtkProp& getEdgeActor();
 
     bool isVisible() const;
+
+    /** @brief 返回类型过滤后的面、独立边和当前样式的体输出，供点边选区检查连通性。 */
+    std::array<vtkPolyData*, 3> cellTypeSelectionData() const;
+    /** @brief 保留仍由可见网格单元引用的原始点 ID。 */
+    void retainVisibleVertices(vtkIdTypeArray& ids) const;
+    /** @brief 从原始体 ID 选择中移除已被类型开关隐藏的单元。 */
+    void retainVisibleSolids(vtkIdTypeArray& ids) const;
 
     /**
      * @brief 根据体id，提取体数据

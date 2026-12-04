@@ -60,6 +60,7 @@ qt_add_qml_module(${MYNAME}
 target_link_libraries(${MYNAME}
     PRIVATE
     renderQml renderQmlplugin modelQml modelQmlplugin
+    modelPart
     VTK::GUISupportQtQuick
     Qt${VTK_QT_VERSION}::Quick
     Qt${VTK_QT_VERSION}::QuickControls2

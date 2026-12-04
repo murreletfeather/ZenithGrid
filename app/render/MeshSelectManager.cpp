@@ -300,11 +300,14 @@ void MeshSelectManager::setHighlightVisible(bool visible)
     highlight_mapper_->SetInputDataObject(visible ? highlight_data_.Get() : nullptr);
 }
 
-void MeshSelectManager::setHighlightVisible(Index component_id, bool visible)
+void MeshSelectManager::setHighlightVisible(Index component_id, bool visible, vtkPolyData* previous_faces,
+    vtkPolyData* hidden_independent_edges)
 {
     auto it = component_selectors_.find(component_id);
     if (it == component_selectors_.end())
         return;
+    if (previous_faces || hidden_independent_edges)
+        it->second->retainVisibleSelection(previous_faces, hidden_independent_edges);
     if (visible)
         it->second->enableHighlight();
     else
