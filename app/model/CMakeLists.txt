@@ -46,6 +46,11 @@ target_link_libraries(modelQml PRIVATE
     modelPart QArgType precess_runtime pythonApp
 )
 
+if(NOT EMSCRIPTEN)
+    add_subdirectory(../mcp "${CMAKE_CURRENT_BINARY_DIR}/mcp")
+    target_link_libraries(modelQml PRIVATE LocalMcp Qt6::Gui)
+endif()
+
 # app 侧 Python 运行时接入（静态库，恒存在）
 qt_add_library(pythonApp STATIC
     QPythonRuntime.cpp

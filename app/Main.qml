@@ -253,6 +253,10 @@ ApplicationWindow {
 
     Connections {
         target: QModelManager
+        function onMcpFirstModelCreated() {
+            if (App.registry.renderWindow)
+                App.registry.renderWindow.resetCamera()
+        }
         function onModelAdded(id) {
             if (App.registry.renderWindow)
                 App.registry.renderWindow.clearSelection()

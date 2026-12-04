@@ -245,6 +245,11 @@ ColumnLayout {
             text: qsTr("恢复默认布局")
             onTriggered: root.resetLayoutRequested()
         }
+        Action {
+            text: qsTr("复制 MCP 连接信息")
+            enabled: QModelManager.mcpAvailable
+            onTriggered: QModelManager.copyMcpConnectionInfo()
+        }
     }
 
     StackLayout {

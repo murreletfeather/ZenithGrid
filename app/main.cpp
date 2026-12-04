@@ -115,6 +115,7 @@ int main(int argc, char* argv[])
 
     // 安装全局按键事件过滤器，将按键事件转发给功能系统
     if (auto* model_manager = engine.singletonInstance<QModelManager*>("app.model", "QModelManager")) {
+        model_manager->startMcpServer();
         if (auto* feature_adaptor = model_manager->getFeatureSystemAdaptor()) {
             app.installEventFilter(new KeyEventForwarder(*feature_adaptor, &app));
         }
