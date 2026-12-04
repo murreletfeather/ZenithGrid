@@ -46,12 +46,12 @@ public:
 
     bool isVisible() const;
 
-    /** @brief 返回类型过滤后的面、独立边和当前样式的体输出，供点边选区检查连通性。 */
+    /** @brief 检查对象树是否隐藏了独立边或某个面、体单元类型。 */
+    bool hasHiddenCellTypes() const;
+    /** @brief 返回类型过滤后的面、独立边和体输出，供点边高亮检查连通性。 */
     std::array<vtkPolyData*, 3> cellTypeSelectionData() const;
-    /** @brief 保留仍由可见网格单元引用的原始点 ID。 */
-    void retainVisibleVertices(vtkIdTypeArray& ids) const;
-    /** @brief 从原始体 ID 选择中移除已被类型开关隐藏的单元。 */
-    void retainVisibleSolids(vtkIdTypeArray& ids) const;
+    /** @brief 更新提取管线使用的可见点或体 ID，保留原始选区。 */
+    void updateHighlightIds(vtkExtractSelection& extract, vtkIdTypeArray* selected_ids) const;
 
     /**
      * @brief 根据体id，提取体数据
@@ -75,6 +75,11 @@ public:
     vtkSmartPointer<vtkPolyData> extractEdge(std::vector<std::array<vtkIdType, 2>>& ids);
 
 private:
+    /** @brief 取得仍由可见网格单元引用的选中点 ID。 */
+    vtkSmartPointer<vtkIdTypeArray> visibleVertexIds(vtkIdTypeArray* ids) const;
+    /** @brief 取得类型开关仍开启的选中体 ID。 */
+    vtkSmartPointer<vtkIdTypeArray> visibleSolidIds(vtkIdTypeArray* ids) const;
+
     std::shared_ptr<MeshActor> mesh_actor_; // 非空
 };
 #endif // MESH_ACTOR_SELECT_OP_H

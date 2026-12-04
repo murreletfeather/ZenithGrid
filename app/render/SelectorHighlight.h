@@ -70,8 +70,6 @@ public:
      */
     virtual void enableHighlight() = 0;
     virtual SelectionVtk get() = 0;
-    /** @brief 类型显隐后校正选区；旧面用于重映射，关闭前的 1D 数据用于限定被取消的边。 */
-    virtual void retainVisibleSelection(vtkPolyData* previous_faces, vtkPolyData* hidden_independent_edges) = 0;
 };
 
 class FaceSelectorHighlight : public SelectorHighlight {
@@ -93,7 +91,6 @@ public:
     void disableHighlight() override;
     void enableHighlight() override;
     SelectionVtk get() override;
-    void retainVisibleSelection(vtkPolyData* previous_faces, vtkPolyData*) override;
 
     /**
      * @brief 设置面选择的扩散开关和角度阈值
@@ -122,7 +119,7 @@ private:
     MeshActorSelectOp select_op_;
     vtkPartitionedDataSet* highlight_data_;
     unsigned int partition_id_;
-    std::vector<vtkIdType> selections_; //> 当前渲染面下标，面输出重建后需要还原或清空
+    std::vector<vtkIdType> selections_; //> 原始面 ID，类型过滤改变渲染下标时保持有效
     FaceSelectionSpreadOptions spread_options_;
     FaceSpreadCache spread_cache_;
     vtkSmartPointer<vtkPolyData> selections_poly_;
@@ -148,7 +145,6 @@ public:
     void disableHighlight() override;
     void enableHighlight() override;
     SelectionVtk get() override;
-    void retainVisibleSelection(vtkPolyData*, vtkPolyData* hidden_independent_edges) override;
 
 private:
     //! @brief 选中的一条边：端点对用于高亮，edge_id 记录稳定局部边 id
@@ -186,18 +182,13 @@ public:
     void disableHighlight() override;
     void enableHighlight() override;
     SelectionVtk get() override;
-    /** @brief 从体选区移除已关闭的单元类型。 */
-    void retainVisibleSelection(vtkPolyData*, vtkPolyData*) override
-    {
-        select_op_.retainVisibleSolids(*selected_ids_);
-    }
 
 private:
     vtkRenderer* renderer_;
     MeshActorSelectOp select_op_;
     vtkPartitionedDataSet* highlight_data_;
     unsigned int partition_id_;
-    vtkNew<vtkIdTypeArray> selected_ids_; //> 存储选中的体id，绑定到了mapper，用于触发高亮体cell修改
+    vtkNew<vtkIdTypeArray> selected_ids_; //> 选中的原始体 ID，包含暂时隐藏的体
     vtkSmartPointer<vtkExtractSelection> extract_filter_;
     vtkNew<vtkGeometryFilter> geom_filter_;
 };
@@ -222,11 +213,6 @@ public:
     void disableHighlight() override;
     void enableHighlight() override;
     SelectionVtk get() override;
-    /** @brief 从点选区移除失去可见单元引用的点。 */
-    void retainVisibleSelection(vtkPolyData*, vtkPolyData*) override
-    {
-        select_op_.retainVisibleVertices(*selected_ids_);
-    }
     void selectPickedPoint(vtkDataSet* picked_data_set, vtkIdType picked_point_id, SelectOp op = SelectOp::Toggle);
 
 private:
@@ -236,7 +222,7 @@ private:
     unsigned int partition_id_;
     Index component_id_ { -1 };
     const IMeshIdQuery* id_query_ {};
-    vtkNew<vtkIdTypeArray> selected_ids_; //> 选中的局部点 id，作为提取选择列表的活数组；get() 出口统一换算全局点 id
+    vtkNew<vtkIdTypeArray> selected_ids_; //> 选中的局部点 ID，get() 出口统一换算全局点 ID
     vtkSmartPointer<vtkExtractSelection> extract_filter_;
     vtkNew<vtkGeometryFilter> geom_filter_;
 };

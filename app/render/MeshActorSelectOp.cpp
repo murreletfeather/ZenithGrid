@@ -14,24 +14,17 @@
 #include <vtkUnstructuredGrid.h>
 
 namespace {
-/** @brief 按原顺序保留有效 ID，数组有变化时使 VTK 查找和高亮缓存失效。 */
-void retainIds(vtkIdTypeArray& ids, const auto& keep)
+/** @brief 按原次序构造用于高亮的可见 ID 子集。 */
+vtkSmartPointer<vtkIdTypeArray> visibleIds(vtkIdTypeArray& selected_ids, const auto& keep)
 {
-    const auto count = ids.GetNumberOfValues();
-    vtkIdType retained = 0;
-    for (vtkIdType i = 0; i < count; ++i) {
-        const auto id = ids.GetValue(i);
-        if (!keep(id))
-            continue;
-        if (i != retained)
-            ids.SetValue(retained, id);
-        ++retained;
+    auto ids = vtkSmartPointer<vtkIdTypeArray>::New();
+    ids->SetName(selected_ids.GetName());
+    for (vtkIdType i = 0; i < selected_ids.GetNumberOfValues(); ++i) {
+        const auto id = selected_ids.GetValue(i);
+        if (keep(id))
+            ids->InsertNextValue(id);
     }
-    if (retained != count) {
-        ids.SetNumberOfValues(retained);
-        ids.ClearLookup();
-        ids.Modified();
-    }
+    return ids;
 }
 }
 
@@ -77,6 +70,12 @@ bool MeshActorSelectOp::isVisible() const
     return mesh_actor_->isVisible();
 }
 
+bool MeshActorSelectOp::hasHiddenCellTypes() const
+{
+    const auto& data = mesh_actor_->data_snapshot_;
+    return data && (!data->edges_visible || !data->hidden_face_types.empty() || !data->hidden_solid_types.empty());
+}
+
 std::array<vtkPolyData*, 3> MeshActorSelectOp::cellTypeSelectionData() const
 {
     const auto& mesh = *mesh_actor_;
@@ -86,12 +85,12 @@ std::array<vtkPolyData*, 3> MeshActorSelectOp::cellTypeSelectionData() const
     return { mesh.visible_faces_.GetPointer(), mesh.visible_edges_.GetPointer(), solids.GetPointer() };
 }
 
-void MeshActorSelectOp::retainVisibleVertices(vtkIdTypeArray& ids) const
+vtkSmartPointer<vtkIdTypeArray> MeshActorSelectOp::visibleVertexIds(vtkIdTypeArray* ids) const
 {
-    if (ids.GetNumberOfValues() == 0)
-        return;
-    const auto* selected = ids.GetPointer(0);
-    std::unordered_set<vtkIdType> hidden(selected, selected + ids.GetNumberOfValues());
+    if (!hasHiddenCellTypes() || ids->GetNumberOfValues() == 0)
+        return ids;
+    const auto* selected = ids->GetPointer(0);
+    std::unordered_set<vtkIdType> hidden(selected, selected + ids->GetNumberOfValues());
 
     // 可见单元可能与隐藏单元共用坐标表，只有被可见连通性引用的点才保留。
     for (auto* poly : cellTypeSelectionData()) {
@@ -109,23 +108,32 @@ void MeshActorSelectOp::retainVisibleVertices(vtkIdTypeArray& ids) const
                 hidden.erase(original_ids ? original_ids->GetValue(points[i]) : points[i]);
         }
         if (hidden.empty())
-            return;
+            return ids;
     }
-    retainIds(ids, [&](vtkIdType id) { return !hidden.contains(id); });
+    return visibleIds(*ids, [&](vtkIdType id) { return !hidden.contains(id); });
 }
 
-void MeshActorSelectOp::retainVisibleSolids(vtkIdTypeArray& ids) const
+vtkSmartPointer<vtkIdTypeArray> MeshActorSelectOp::visibleSolidIds(vtkIdTypeArray* ids) const
 {
     const auto& mesh = *mesh_actor_;
-    const auto& hidden_types = mesh.data_snapshot_->hidden_solid_types;
-    if (hidden_types.empty())
-        return;
+    if (!mesh.data_snapshot_ || mesh.data_snapshot_->hidden_solid_types.empty())
+        return ids;
 
-    // 体选择已保存原始单元 ID，按原始体类型剔除即可。
-    retainIds(ids, [&](vtkIdType id) {
+    // 体选择使用原始单元 ID，只在高亮输入上应用体类型过滤。
+    return visibleIds(*ids, [&](vtkIdType id) {
         return id >= 0 && id < mesh.solid_data_->GetNumberOfCells()
-            && !hidden_types.contains(mesh.solid_data_->GetCellType(id));
+            && !mesh.data_snapshot_->hidden_solid_types.contains(mesh.solid_data_->GetCellType(id));
     });
+}
+
+void MeshActorSelectOp::updateHighlightIds(vtkExtractSelection& extract, vtkIdTypeArray* selected_ids) const
+{
+    auto* selection = vtkSelection::SafeDownCast(extract.GetInputDataObject(1, 0));
+    auto* node = selection->GetNode(0u);
+    const auto ids = node->GetFieldType() == vtkSelectionNode::POINT
+        ? visibleVertexIds(selected_ids) : visibleSolidIds(selected_ids);
+    if (node->GetSelectionList() != ids.GetPointer())
+        node->SetSelectionList(ids);
 }
 
 vtkSmartPointer<vtkExtractSelection> MeshActorSelectOp::extractSolid(vtkIdTypeArray* ids)

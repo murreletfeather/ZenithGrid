@@ -791,45 +791,31 @@ void QRenderWindow::applyMeshVisibility(Index component_id, bool visibility)
         publishMeshVisibilityUpdate(component_id);
 }
 
-void QRenderWindow::publishMeshVisibilityUpdate(Index component_id, bool retain_visible_selection)
+void QRenderWindow::publishMeshVisibilityUpdate(Index component_id, bool preserve_selection)
 {
     const auto previous = mesh_snapshots_.at(component_id);
     const auto snapshot = mesh_pipeline_data_.at(component_id)->createSnapshot();
     const bool edges_changed = snapshot->edges_visible != previous->edges_visible;
-    const bool update_selection = snapshot->mesh_outputs_rebuilt || (edges_changed && !snapshot->edges_visible);
-    if (!update_selection && !edges_changed && snapshot->visible == previous->visible)
+    if (!snapshot->mesh_outputs_rebuilt && !edges_changed && snapshot->visible == previous->visible)
         return;
 
     mesh_snapshots_[component_id] = snapshot;
-    if (update_selection && !retain_visible_selection) {
+    const bool clear_selection = snapshot->mesh_outputs_rebuilt && !preserve_selection;
+    if (clear_selection) {
         selected_faces_.clear();
         selected_face_generations_.clear();
-    } else if (snapshot->mesh_outputs_rebuilt) {
-        // 暂停对正在换下标的组件执行逐面命令，其他组件的缓存仍然有效。
-        selected_faces_.erase(component_id);
-        selected_face_generations_.erase(component_id);
     }
-    dispatch_async([component_id, previous, snapshot, update_selection, retain_visible_selection,
-                       revision = selection_revision_, this](vtkRenderWindow*, vtkUserData user_data) {
+    dispatch_async([component_id, snapshot, clear_selection, revision = selection_revision_, this](
+                       vtkRenderWindow*, vtkUserData user_data) {
         auto* vtk = Data::SafeDownCast(user_data);
-        if (update_selection) {
+        if (clear_selection) {
             render_selection_revision_ = revision;
-            if (!retain_visible_selection)
-                select_manager_->clearSelection();
+            select_manager_->clearSelection();
         }
         vtk->mesh_actor_manager_->loadMesh(component_id, snapshot, vtk->renderer_);
-        // 类型输出重建需要还原面身份；仅关闭 1D 时用旧线输出限定取消选择的范围。
-        vtkPolyData* previous_faces = nullptr;
-        vtkPolyData* hidden_independent_edges = nullptr;
-        if (update_selection && retain_visible_selection) {
-            if (snapshot->mesh_outputs_rebuilt)
-                previous_faces = previous->visible_faces.GetPointer();
-            else
-                hidden_independent_edges = previous->visible_edges.GetPointer();
-        }
-        select_manager_->setMeshHighlightVisible(component_id, snapshot->visible, previous_faces, hidden_independent_edges);
+        select_manager_->setMeshHighlightVisible(component_id, snapshot->visible);
         select_manager_->refreshComponentHighlight();
-        if (update_selection)
+        if (clear_selection)
             publishSelection();
     });
 }

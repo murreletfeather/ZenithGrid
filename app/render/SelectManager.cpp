@@ -135,10 +135,9 @@ void SelectManager::setMeshHighlightVisible(bool visible)
     mesh_->setHighlightVisible(visible);
 }
 
-void SelectManager::setMeshHighlightVisible(Index component_id, bool visible, vtkPolyData* previous_faces,
-    vtkPolyData* hidden_independent_edges)
+void SelectManager::setMeshHighlightVisible(Index component_id, bool visible)
 {
-    mesh_->setHighlightVisible(component_id, visible, previous_faces, hidden_independent_edges);
+    mesh_->setHighlightVisible(component_id, visible);
 }
 
 std::optional<std::pair<Index, std::array<double, 3>>> SelectManager::snapGeometryVertex(double posx, double posy)

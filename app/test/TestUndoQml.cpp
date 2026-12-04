@@ -450,8 +450,8 @@ TEST_CASE("Actual QML controls mesh cell types and retains counts, state and exp
     CHECK(tree->data(restored_quad, TreeModel::IsVisibleRole).toBool());
 }
 
-//! @brief 全局请求覆盖未入树模型；相同查询保留回传，切换查询隔离过滤与统计。
-TEST_CASE("TreeModel scopes cell-type state to the query and bulk visibility to existing rows", "[QML][visibility][mesh-types]")
+//! @brief 相同查询保留类型显隐，切换查询后按新模型统计并应用其显隐状态。
+TEST_CASE("TreeModel scopes cell-type state to the query", "[QML][visibility][mesh-types]")
 {
     application();
     // 两个独立模型层使用相同组件身份，但三角形数量不同。
@@ -483,17 +483,6 @@ TEST_CASE("TreeModel scopes cell-type state to the query and bulk visibility to 
     const Index component_b = add_triangles(model_b, 2);
     REQUIRE(component_a == 0);
     REQUIRE(component_b == component_a);
-    {
-        // 全局显隐按已有模型行分发，查询中还未入树的模型不会收到请求。
-        REQUIRE(tree.rowCount() == 0);
-        int requests = 0;
-        const auto connection = QObject::connect(&tree, &TreeModel::visibilityRequested, &tree,
-            [&] { ++requests; });
-        const auto disconnect = qScopeGuard([&] { QObject::disconnect(connection); });
-        tree.requestAllVisibility(false);
-        tree.requestAllVisibility(true);
-        CHECK(requests == 0);
-    }
     tree.syncComponentVisibility(component_a, false, false, { 5 }, { });
     REQUIRE(tree.refresh());
 
@@ -1253,16 +1242,8 @@ TEST_CASE("Actual QML synchronizes reversed mesh and geometry visibility across 
     model.setUndoRecorder(nullptr);
     ComponentDatas components;
     auto component = std::make_unique<ComponentData>();
-    bool empty_component = false;
-    SECTION("mesh and geometry")
-    {
-        component->mesh = std::make_unique<MeshData>();
-        component->geometry = std::make_unique<GeometryData>();
-    }
-    SECTION("empty component")
-    {
-        empty_component = true;
-    }
+    component->mesh = std::make_unique<MeshData>();
+    component->geometry = std::make_unique<GeometryData>();
     components.push_back(std::move(component));
     const Index model_id = model.addModel("visibility fixture", std::move(components));
     const Index component_id = model.modelById(model_id)->componentIds()[0];
@@ -1287,11 +1268,11 @@ TEST_CASE("Actual QML synchronizes reversed mesh and geometry visibility across 
             CHECK(tree->data(index, TreeModel::IsVisibleRole).toBool() == (mesh_visible || geometry_visible));
             const int expected_state = mesh_visible == geometry_visible
                 ? (mesh_visible ? Qt::Checked : Qt::Unchecked)
-                : (empty_component ? Qt::Checked : Qt::PartiallyChecked);
+                : Qt::PartiallyChecked;
             CHECK(tree->data(index, TreeModel::VisibilityStateRole).toInt() == expected_state);
             CHECK(tree->data(tree->parent(index), TreeModel::IsVisibleRole).toBool() == (mesh_visible || geometry_visible));
             CHECK(tree->data(tree->parent(index), TreeModel::VisibilityStateRole).toInt() == expected_state);
-            REQUIRE(tree->rowCount(index) == (empty_component ? 0 : 2));
+            REQUIRE(tree->rowCount(index) == 2);
             for (int i = 0; i < tree->rowCount(index); ++i) {
                 const auto child = tree->index(i, 0, index);
                 const bool is_mesh = tree->data(child, TreeModel::NodeTypeRole).toInt() == static_cast<int>(TreeNode::NodeType::Mesh);

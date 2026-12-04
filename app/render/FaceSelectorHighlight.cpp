@@ -28,6 +28,25 @@
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 
+/** @brief 从面 actor 的映射器取得当前可见面。 */
+vtkPolyData* visibleFaces(vtkProp& prop)
+{
+    auto* actor = vtkActor::SafeDownCast(&prop);
+    auto* mapper = actor ? vtkPolyDataMapper::SafeDownCast(actor->GetMapper()) : nullptr;
+    if (!mapper)
+        return nullptr;
+    mapper->Update();
+    return mapper->GetInput();
+}
+
+/** @brief 将本次拾取或绘制的面下标转换为原始面 ID。 */
+vtkIdType originalFaceId(vtkPolyData& poly, vtkIdTypeArray* ids, vtkIdType row)
+{
+    if (row < 0 || row >= poly.GetNumberOfCells() || (ids && row >= ids->GetNumberOfValues()))
+        return -1;
+    return ids ? ids->GetValue(row) : row;
+}
+
 /**
  * @brief 用排序后的两个点编号表示无向边，用于查找共享边
  */
@@ -217,70 +236,8 @@ SelectionVtk FaceSelectorHighlight::get()
 {
     SelectionVtk back_selection;
     back_selection.type = ElementEnum::Face;
-    if (selections_.empty())
-        return back_selection;
-    auto* face_actor = vtkActor::SafeDownCast(&select_op_.getFaceActor());
-    auto* mapper = face_actor ? vtkPolyDataMapper::SafeDownCast(face_actor->GetMapper()) : nullptr;
-    if (!mapper)
-        return back_selection;
-    mapper->Update();
-    auto* poly = mapper->GetInput();
-    if (!poly)
-        return back_selection;
-    auto* face_ids = vtkIdTypeArray::SafeDownCast(poly->GetCellData()->GetArray("PrecessFaceIds"));
-    // 内部只持有当前渲染下标，对外导出时才读取稳定的原始面身份。
-    for (vtkIdType render_id : selections_) {
-        if (render_id < 0 || render_id >= poly->GetNumberOfCells()
-            || (face_ids && render_id >= face_ids->GetNumberOfTuples()))
-            continue;
-        back_selection.ids.push_back(static_cast<Index>(face_ids ? face_ids->GetValue(render_id) : render_id));
-    }
+    back_selection.ids.assign(selections_.begin(), selections_.end());
     return back_selection;
-}
-
-void FaceSelectorHighlight::retainVisibleSelection(vtkPolyData* previous_faces, vtkPolyData*)
-{
-    if (!previous_faces || selections_.empty())
-        return;
-    auto* previous_ids = vtkIdTypeArray::SafeDownCast(previous_faces->GetCellData()->GetArray("PrecessFaceIds"));
-    auto* face_actor = vtkActor::SafeDownCast(&select_op_.getFaceActor());
-    auto* mapper = face_actor ? vtkPolyDataMapper::SafeDownCast(face_actor->GetMapper()) : nullptr;
-    if (mapper)
-        mapper->Update();
-    auto* current = mapper ? mapper->GetInput() : nullptr;
-    auto* current_ids = current ? vtkIdTypeArray::SafeDownCast(current->GetCellData()->GetArray("PrecessFaceIds")) : nullptr;
-    if (!previous_ids || !current_ids) {
-        selections_.clear();
-        return;
-    }
-    // 面的身份数组未变时，渲染下标仍可直接使用。
-    if (previous_ids == current_ids)
-        return;
-
-    // 只为已选中的原始面建立映射，避免额外保存整份网格的反向下标表。
-    std::unordered_map<vtkIdType, vtkIdType> rows;
-    for (auto old_row : selections_) {
-        if (old_row >= 0 && old_row < previous_ids->GetNumberOfValues())
-            rows.try_emplace(previous_ids->GetValue(old_row), -1);
-    }
-    auto remaining = rows.size();
-    for (vtkIdType row = 0; row < current_ids->GetNumberOfValues() && remaining > 0; ++row) {
-        const auto found = rows.find(current_ids->GetValue(row));
-        if (found != rows.end() && found->second == -1) {
-            found->second = row;
-            --remaining;
-        }
-    }
-    std::vector<vtkIdType> retained;
-    retained.reserve(selections_.size());
-    for (auto old_row : selections_) {
-        if (old_row < 0 || old_row >= previous_ids->GetNumberOfValues())
-            continue;
-        const auto row = rows.at(previous_ids->GetValue(old_row));
-        if (row >= 0)
-            retained.push_back(row);
-    }
-    selections_ = std::move(retained);
 }
 
 void FaceSelectorHighlight::clear()
@@ -297,29 +254,31 @@ void FaceSelectorHighlight::disableHighlight()
 
 void FaceSelectorHighlight::enableHighlight()
 {
-    if (selections_.empty()) {
+    auto* poly = selections_.empty() ? nullptr : visibleFaces(select_op_.getFaceActor());
+    if (!poly) {
         disableHighlight();
         return;
     }
-    auto* face_actor = vtkActor::SafeDownCast(&select_op_.getFaceActor());
-    if (!face_actor)
-        return;
-    auto* mapper = vtkPolyDataMapper::SafeDownCast(face_actor->GetMapper());
-    if (!mapper)
-        return;
-    // 选择已对应当前输出下标，高亮直接提取这些面。
-    mapper->Update();
-    auto* poly = mapper->GetInput();
-    if (!poly)
-        return;
+    auto* face_ids = vtkIdTypeArray::SafeDownCast(poly->GetCellData()->GetArray("PrecessFaceIds"));
     vtkNew<vtkCellArray> cell_array;
-    for (vtkIdType render_id : selections_) {
-        if (render_id < 0 || render_id >= poly->GetNumberOfCells())
-            continue;
+    const auto add_face = [&](vtkIdType row) {
         vtkIdType point_count = 0;
         const vtkIdType* point_ids = nullptr;
-        poly->GetCellPoints(render_id, point_count, point_ids);
+        poly->GetCellPoints(row, point_count, point_ids);
         cell_array->InsertNextCell(point_count, point_ids);
+    };
+
+    // 面 ID 和渲染下标一致时直接提取，其余仅在当前可见输出中查找。
+    std::unordered_set<vtkIdType> remaining;
+    for (auto id : selections_) {
+        if (originalFaceId(*poly, face_ids, id) == id)
+            add_face(id);
+        else if (face_ids)
+            remaining.insert(id);
+    }
+    for (vtkIdType row = 0; row < poly->GetNumberOfCells() && !remaining.empty(); ++row) {
+        if (remaining.erase(originalFaceId(*poly, face_ids, row)))
+            add_face(row);
     }
 
     vtkNew<vtkPolyData> highlight_poly;
@@ -377,7 +336,15 @@ void FaceSelectorHighlight::select(double posx, double posy,
             spread_cache_.normals, picked_cell_id, spread_options_.angle_deg);
     }
 
-    // 按 op 决定整片区域（含角度扩散）的选中语义：
+    // 角度扩散按当前渲染下标完成，记录选择前统一换成原始面 ID。
+    auto* face_ids = vtkIdTypeArray::SafeDownCast(picked_poly->GetCellData()->GetArray("PrecessFaceIds"));
+    for (auto& row : picked_faces)
+        row = originalFaceId(*picked_poly, face_ids, row);
+    std::erase_if(picked_faces, [](vtkIdType id) { return id < 0; });
+    if (picked_faces.empty())
+        return;
+
+    // 按 op 决定整片区域（含角度扩散）的选中语义。
     switch (op) {
     case SelectOp::Append:
         addSelected(picked_faces, selections_);
@@ -418,19 +385,27 @@ void FaceSelectorHighlight::selectArea(
     const std::unordered_map<vtkProp*, std::unordered_set<vtkIdType>>& hits,
     int /*xmin*/, int /*ymin*/, int /*xmax*/, int /*ymax*/, SelectOp op)
 {
-    // face actor 的命中即面 render cell id（MeshSelectManager 一次多 actor 拾取、已清空后分发）
-    auto it = hits.find(&select_op_.getFaceActor());
-    if (it == hits.end())
+    auto& actor = select_op_.getFaceActor();
+    const auto it = hits.find(&actor);
+    if (it == hits.end() || it->second.empty())
         return;
-    const auto& picked = it->second;
-
-    spdlog::debug("[FaceArea] picked.size()={}", picked.size());
-    if (picked.empty())
+    auto* poly = visibleFaces(actor);
+    if (!poly)
         return;
 
-    // 按 op 对框内命中的面做集合运算：Append->并集；Remove->差集；Toggle->对称差。
+    // 框选的命中下标属于当前输出，集合运算使用原始面 ID。
+    auto* face_ids = vtkIdTypeArray::SafeDownCast(poly->GetCellData()->GetArray("PrecessFaceIds"));
+    std::unordered_set<vtkIdType> picked_set;
+    for (auto row : it->second) {
+        const auto id = originalFaceId(*poly, face_ids, row);
+        if (id >= 0)
+            picked_set.insert(id);
+    }
+    if (picked_set.empty())
+        return;
+
+    spdlog::debug("[FaceArea] picked.size()={}", picked_set.size());
     std::unordered_set<vtkIdType> cur(selections_.begin(), selections_.end());
-    const auto& picked_set = picked;
     std::unordered_set<vtkIdType> result;
     switch (op) {
     case SelectOp::Append:

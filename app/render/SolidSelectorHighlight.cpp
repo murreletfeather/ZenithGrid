@@ -86,6 +86,7 @@ void SolidSelectorHighlight::enableHighlight()
         disableHighlight();
         return;
     }
+    select_op_.updateHighlightIds(*extract_filter_, selected_ids_);
     geom_filter_->Update();
     highlight_data_->SetPartition(partition_id_, geom_filter_->GetOutput());
     highlight_data_->Modified();

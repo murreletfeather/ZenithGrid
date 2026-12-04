@@ -174,7 +174,7 @@ TEST_CASE("Mesh reload preserves non-scalar rendering and explicit scalar cancel
     CHECK_FALSE(attributes.getFaceMapper()->GetScalarVisibility());
 }
 
-TEST_CASE("Viewport mesh type visibility preserves only visible selections", "[mesh-types][no-window]")
+TEST_CASE("Viewport mesh type visibility preserves selection and updates highlighting", "[mesh-types][no-window]")
 {
 #ifdef Q_OS_WIN
     qputenv("QT_QPA_PLATFORM", "windows");
@@ -239,7 +239,23 @@ TEST_CASE("Viewport mesh type visibility preserves only visible selections", "[m
         QCoreApplication::processEvents();
     };
 
-    SECTION("opening 1D from a hidden mesh preserves selection in another component") {
+    const auto findHighlight = [&](vtkIdType cell_count) -> vtkPartitionedDataSet* {
+        REQUIRE(scene);
+        auto* props = scene->renderer_->GetActors();
+        props->InitTraversal();
+        while (auto* prop = props->GetNextActor()) {
+            if (!prop->GetVisibility() || prop->GetPickable())
+                continue;
+            if (auto* mapper = vtkCompositePolyDataMapper::SafeDownCast(prop->GetMapper())) {
+                auto* data = vtkPartitionedDataSet::SafeDownCast(mapper->GetInputDataObject(0, 0));
+                if (data && data->GetNumberOfCells() == cell_count)
+                    return data;
+            }
+        }
+        return nullptr;
+    };
+
+    SECTION("opening 1D from a hidden mesh keeps selections in both components") {
         constexpr Index other_id = 8;
         auto other_mesh = mesh.clone();
         for (auto& point : other_mesh->vertex_positions_)
@@ -261,13 +277,10 @@ TEST_CASE("Viewport mesh type visibility preserves only visible selections", "[m
         QCoreApplication::processEvents();
         REQUIRE(selectionIds() == before);
 
-        // 只打开 1D 会重建目标组件的面输出；另一组件的选择仍可继续使用。
+        // 只打开 1D 时，重建目标组件的面输出也保留两组件的选择。
         setTypeVisible(1, -1, true);
+        CHECK(selectionIds() == before);
         if (select_faces) {
-            const std::unique_ptr<QSelection> selection(viewport.item.selectedIDs());
-            REQUIRE(selection);
-            CHECK(selection->getComponentId() == other_id);
-            CHECK(selection->get()->ids == std::vector<Index> { 0 });
             viewport.item.hideSelectedFaces();
             viewport.flush();
             const auto other = scene->mesh_actor_manager_->getComponentActor(other_id);
@@ -275,8 +288,6 @@ TEST_CASE("Viewport mesh type visibility preserves only visible selections", "[m
             auto* mapper = AttributeOperator(other.get()).getFaceMapper();
             mapper->Update();
             CHECK(mapper->GetInput()->GetNumberOfCells() == 0);
-        } else {
-            CHECK(selectionIds() == std::vector<Index> { other_id });
         }
     }
 
@@ -292,20 +303,8 @@ TEST_CASE("Viewport mesh type visibility preserves only visible selections", "[m
         viewport.item.setSelectMode("Component");
         pick(0.5, 0.5);
         REQUIRE(selectionIds() == std::vector<Index> { component_id });
-        vtkPartitionedDataSet* highlighted = nullptr;
-        auto* props = scene->renderer_->GetActors();
-        props->InitTraversal();
-        while (auto* prop = props->GetNextActor()) {
-            if (!prop->GetVisibility() || prop->GetPickable())
-                continue;
-            if (auto* mapper = vtkCompositePolyDataMapper::SafeDownCast(prop->GetMapper())) {
-                highlighted = vtkPartitionedDataSet::SafeDownCast(mapper->GetInputDataObject(0, 0));
-                if (highlighted && highlighted->GetNumberOfCells() == 2)
-                    break;
-            }
-        }
+        auto* highlighted = findHighlight(2);
         REQUIRE(highlighted);
-        REQUIRE(highlighted->GetNumberOfCells() == 2);
         setTypeVisible(1, -1, false);
         CHECK(selectionIds() == std::vector<Index> { component_id });
         CHECK(highlighted->GetNumberOfCells() == 1);
@@ -318,7 +317,7 @@ TEST_CASE("Viewport mesh type visibility preserves only visible selections", "[m
         CHECK(highlighted->GetNumberOfCells() == 2);
     }
 
-    SECTION("only the hidden independent edge is removed from edge selection") {
+    SECTION("closing 1D hides edge highlighting and keeps both edges selected") {
         const auto outline = query.findEdgeByEndpoints(component_id, 0, 1);
         const auto independent = query.findEdgeByEndpoints(component_id, 3, 4);
         REQUIRE(outline);
@@ -330,8 +329,14 @@ TEST_CASE("Viewport mesh type visibility preserves only visible selections", "[m
         REQUIRE(ids.size() == 2);
         CHECK(std::ranges::find(ids, *outline) != ids.end());
         CHECK(std::ranges::find(ids, *independent) != ids.end());
+        auto* highlighted = findHighlight(2);
+        REQUIRE(highlighted);
         setTypeVisible(1, -1, false);
-        CHECK(selectionIds() == std::vector<Index> { *outline });
+        CHECK(selectionIds() == ids);
+        CHECK(highlighted->GetNumberOfCells() == 1);
+        setTypeVisible(1, -1, true);
+        CHECK(selectionIds() == ids);
+        CHECK(highlighted->GetNumberOfCells() == 2);
     }
 
     SECTION("face-only style keeps the independent edge selected when hiding triangles") {
@@ -349,13 +354,17 @@ TEST_CASE("Viewport mesh type visibility preserves only visible selections", "[m
         QCoreApplication::processEvents();
         REQUIRE(selectionIds() == std::vector<Index> { *outline, *independent });
 
+        auto* highlighted = findHighlight(2);
+        REQUIRE(highlighted);
         setTypeVisible(2, VTK_TRIANGLE, false);
-        CHECK(selectionIds() == std::vector<Index> { *independent });
+        CHECK(selectionIds() == std::vector<Index> { *outline, *independent });
+        CHECK(highlighted->GetNumberOfCells() == 1);
         setTypeVisible(1, -1, false);
-        CHECK(selectionIds().empty());
+        CHECK(selectionIds() == std::vector<Index> { *outline, *independent });
+        CHECK(highlighted->GetNumberOfCells() == 0);
     }
 
-    SECTION("closing 1D after switching to the surface keeps the selected internal edge") {
+    SECTION("closing and opening 1D keep both edge selections after switching to the surface") {
         auto mixed = std::make_unique<MeshData>();
         mixed->init();
         mixed->vertex_positions_ = { { 0, 0, 0 }, { 2, 0, 0 }, { 1, 1, 0 }, { 3, 0, 0 }, { 3, 2, 0 },
@@ -380,7 +389,6 @@ TEST_CASE("Viewport mesh type visibility preserves only visible selections", "[m
         REQUIRE(p0 >= 0);
         REQUIRE(p1 >= 0);
         REQUIRE(independent);
-        const std::vector<Index> internal { p0, p1 };
         const std::vector<Index> both { p0, p1, *independent };
         viewport.item.setMeshStyle(static_cast<int>(MeshRenderStyle::WireframeInternal));
         viewport.item.setSelectMode("Edge");
@@ -394,12 +402,12 @@ TEST_CASE("Viewport mesh type visibility preserves only visible selections", "[m
         REQUIRE(std::ranges::is_permutation(selectionIds(), both));
 
         setTypeVisible(1, -1, false);
-        CHECK(std::ranges::is_permutation(selectionIds(), internal));
+        CHECK(std::ranges::is_permutation(selectionIds(), both));
         setTypeVisible(1, -1, true);
-        CHECK(std::ranges::is_permutation(selectionIds(), internal));
+        CHECK(std::ranges::is_permutation(selectionIds(), both));
     }
 
-    SECTION("only the current solid representation supports kept edge selections") {
+    SECTION("only the current solid representation supports highlighting the retained edge") {
         auto mixed = mesh.clone();
         mixed->vertex_positions_.push_back({ 0, 0, 1 });
         mixed->solid_types_ = { VTK_TETRA };
@@ -416,19 +424,23 @@ TEST_CASE("Viewport mesh type visibility preserves only visible selections", "[m
         viewport.item.setSelectMode("Edge");
         pick(0.75, 0.1);
         REQUIRE(selectionIds() == std::vector<Index> { *outline });
+        auto* highlighted = findHighlight(1);
+        REQUIRE(highlighted);
 
         SECTION("surface style excludes the solid filtered by the scalar range") {
             setTypeVisible(2, VTK_TRIANGLE, false);
-            CHECK(selectionIds().empty());
+            CHECK(selectionIds() == std::vector<Index> { *outline });
+            CHECK(highlighted->GetNumberOfCells() == 0);
         }
         SECTION("internal wireframe still supports the shared edge") {
             viewport.item.setMeshStyle(static_cast<int>(MeshRenderStyle::WireframeInternal));
             setTypeVisible(2, VTK_TRIANGLE, false);
             CHECK(selectionIds() == std::vector<Index> { *outline });
+            CHECK(highlighted->GetNumberOfCells() == 1);
         }
     }
 
-    SECTION("hiding an independent line drops only vertices no longer on the visible mesh") {
+    SECTION("hiding an independent line preserves its selected vertex and hides its highlight") {
         const auto face_point = query.pointGlobalId(component_id, 0);
         const auto line_point = query.pointGlobalId(component_id, 3);
         REQUIRE(face_point >= 0);
@@ -437,14 +449,18 @@ TEST_CASE("Viewport mesh type visibility preserves only visible selections", "[m
         pick(0.0, 0.0);
         pick(3.0, 0.0, true);
         REQUIRE(selectionIds() == std::vector<Index> { face_point, line_point });
+        auto* highlighted = findHighlight(2);
+        REQUIRE(highlighted);
 
         setTypeVisible(1, -1, false);
-        CHECK(selectionIds() == std::vector<Index> { face_point });
+        CHECK(selectionIds() == std::vector<Index> { face_point, line_point });
+        CHECK(highlighted->GetNumberOfCells() == 1);
         setTypeVisible(1, -1, true);
-        CHECK(selectionIds() == std::vector<Index> { face_point });
+        CHECK(selectionIds() == std::vector<Index> { face_point, line_point });
+        CHECK(highlighted->GetNumberOfCells() == 2);
     }
 
-    SECTION("hiding triangles remaps kept faces in both the highlight and the selection") {
+    SECTION("hiding triangles keeps original face IDs and updates the highlights") {
         auto mixed = mesh.clone();
         mixed->vertex_positions_.insert(mixed->vertex_positions_.end(),
             { { 4, 0, 0 }, { 5, 0, 0 }, { 5, 1, 0 }, { 4, 1, 0 } });
@@ -464,19 +480,23 @@ TEST_CASE("Viewport mesh type visibility preserves only visible selections", "[m
         auto ids = selectionIds();
         std::ranges::sort(ids);
         REQUIRE(ids == std::vector<Index> { 0, 0, 1 });
+        auto* highlighted = findHighlight(3);
+        REQUIRE(highlighted);
 
-        // 四边形从渲染下标 1 移到 0，原始面 ID 仍为 1；另一组件的面 0 仍在选区。
+        // 四边形的渲染下标改变，两个组件的原始面选择均保留。
         setTypeVisible(2, VTK_TRIANGLE, false);
         ids = selectionIds();
         std::ranges::sort(ids);
-        CHECK(ids == std::vector<Index> { 0, 1 });
+        CHECK(ids == std::vector<Index> { 0, 0, 1 });
+        CHECK(highlighted->GetNumberOfCells() == 2);
 
         setTypeVisible(2, VTK_TRIANGLE, true);
         ids = selectionIds();
         std::ranges::sort(ids);
-        CHECK(ids == std::vector<Index> { 0, 1 });
+        CHECK(ids == std::vector<Index> { 0, 0, 1 });
+        CHECK(highlighted->GetNumberOfCells() == 3);
 
-        // 验证后续逐面命令使用的是保留下来的原始面，而非过期的渲染下标。
+        // 视口逐面隐藏仍使用这次选择中的原始面 ID。
         viewport.item.hideSelectedFaces();
         viewport.flush();
         const auto actor = scene->mesh_actor_manager_->getComponentActor(component_id);
@@ -487,12 +507,11 @@ TEST_CASE("Viewport mesh type visibility preserves only visible selections", "[m
         auto* other_faces = AttributeOperator(other_actor.get()).getFaceMapper();
         kept_face->Update();
         other_faces->Update();
-        REQUIRE(kept_face->GetInput()->GetNumberOfCells() == 1);
-        CHECK(kept_face->GetInput()->GetCellType(0) == VTK_TRIANGLE);
+        CHECK(kept_face->GetInput()->GetNumberOfCells() == 0);
         CHECK(other_faces->GetInput()->GetNumberOfCells() == 0);
     }
 
-    SECTION("hiding a solid type keeps other selected volumes") {
+    SECTION("hiding a solid type preserves both selected volumes and only hides its highlight") {
         auto solids = MakeMeshData();
         solids.face_vertices_.clear();
         solids.face_vertices_offset_ = { 0 };
@@ -502,11 +521,15 @@ TEST_CASE("Viewport mesh type visibility preserves only visible selections", "[m
         pick(0.5, 0.5);
         pick(3.5, 0.25, true);
         REQUIRE(selectionIds() == std::vector<Index> { 0, 1 });
+        auto* highlighted = findHighlight(11); // 六面体 6 面，楔体 5 面。
+        REQUIRE(highlighted);
 
         setTypeVisible(3, VTK_HEXAHEDRON, false);
-        CHECK(selectionIds() == std::vector<Index> { 1 });
+        CHECK(selectionIds() == std::vector<Index> { 0, 1 });
+        CHECK(highlighted->GetNumberOfCells() == 5);
         setTypeVisible(3, VTK_HEXAHEDRON, true);
-        CHECK(selectionIds() == std::vector<Index> { 1 });
+        CHECK(selectionIds() == std::vector<Index> { 0, 1 });
+        CHECK(highlighted->GetNumberOfCells() == 11);
     }
 
 }

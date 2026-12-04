@@ -11,7 +11,6 @@
 #include <spdlog/spdlog.h>
 #include <utility>
 #include <vtkCell.h>
-#include <vtkCellArrayIterator.h>
 #include <vtkCellType.h>
 #include <vtkDataSetAttributes.h>
 #include <vtkHardwarePicker.h>
@@ -125,60 +124,6 @@ EdgeSelectorHighlight::~EdgeSelectorHighlight()
     highlight_data_->SetPartition(partition_id_, nullptr);
 }
 
-void EdgeSelectorHighlight::retainVisibleSelection(vtkPolyData*, vtkPolyData* hidden_independent_edges)
-{
-    if (selections_.empty())
-        return;
-    std::unordered_set<std::pair<vtkIdType, vtkIdType>, EdgePairHash> hidden;
-    for (const auto& edge : selections_)
-        hidden.insert(std::minmax(edge.endpoints[0], edge.endpoints[1]));
-
-    // 关闭 1D 时只处理原来可见的独立边，切换样式前选中的体内边无需重新核对。
-    if (hidden_independent_edges) {
-        decltype(hidden) candidates;
-        auto* original_ids = vtkIdTypeArray::SafeDownCast(
-            hidden_independent_edges->GetPointData()->GetArray("vtkOriginalPointIds"));
-        // 用独立迭代器读取旧快照发布的只读连通性。
-        auto lines = vtk::TakeSmartPointer(hidden_independent_edges->GetLines()->NewIterator());
-        for (lines->GoToFirstCell(); !lines->IsDoneWithTraversal() && !hidden.empty(); lines->GoToNextCell()) {
-            vtkIdType size = 0;
-            const vtkIdType* points = nullptr;
-            lines->GetCurrentCell(size, points);
-            if (size != 2)
-                continue;
-            if (const auto endpoints = originalEdgeEndpoints(points[0], points[1], original_ids);
-                endpoints && hidden.erase(*endpoints))
-                candidates.insert(*endpoints);
-        }
-        hidden.swap(candidates);
-        if (hidden.empty())
-            return;
-    }
-
-    // 仍可从面或体的可见轮廓取得的端点对继续保留。
-    for (auto* poly : select_op_.cellTypeSelectionData()) {
-        if (!poly)
-            continue;
-        auto* original_ids = vtkIdTypeArray::SafeDownCast(poly->GetPointData()->GetArray("vtkOriginalPointIds"));
-        auto* ghosts = poly->GetCellGhostArray();
-        for (vtkIdType id = 0; id < poly->GetNumberOfCells() && !hidden.empty(); ++id) {
-            if (ghosts && (ghosts->GetValue(id) & vtkDataSetAttributes::HIDDENCELL))
-                continue;
-            auto* cell = poly->GetCell(id);
-            if (!cell)
-                continue;
-            forEachCellEdge(*cell, original_ids, [&](vtkIdType, vtkIdType, const auto& endpoints) {
-                hidden.erase(endpoints);
-            });
-        }
-        if (hidden.empty())
-            return;
-    }
-    std::erase_if(selections_, [&](const SelectedEdge& edge) {
-        return hidden.contains(std::minmax(edge.endpoints[0], edge.endpoints[1]));
-    });
-}
-
 void EdgeSelectorHighlight::clear()
 {
     disableHighlight();
@@ -198,11 +143,39 @@ void EdgeSelectorHighlight::enableHighlight()
         return;
     }
 
-    // 高亮仍按端点对画线
+    std::unordered_set<std::pair<vtkIdType, vtkIdType>, EdgePairHash> hidden;
+    if (select_op_.hasHiddenCellTypes()) {
+        for (const auto& edge : selections_)
+            hidden.insert(std::minmax(edge.endpoints[0], edge.endpoints[1]));
+
+        // 可见网格仍引用的端点对可以高亮，原选区始终保留。
+        for (auto* poly : select_op_.cellTypeSelectionData()) {
+            if (!poly || hidden.empty())
+                continue;
+            auto* original_ids = vtkIdTypeArray::SafeDownCast(poly->GetPointData()->GetArray("vtkOriginalPointIds"));
+            auto* ghosts = poly->GetCellGhostArray();
+            for (vtkIdType id = 0; id < poly->GetNumberOfCells() && !hidden.empty(); ++id) {
+                if (ghosts && (ghosts->GetValue(id) & vtkDataSetAttributes::HIDDENCELL))
+                    continue;
+                if (auto* cell = poly->GetCell(id)) {
+                    forEachCellEdge(*cell, original_ids, [&](vtkIdType, vtkIdType, const auto& endpoints) {
+                        hidden.erase(endpoints);
+                    });
+                }
+            }
+        }
+    }
+
     std::vector<std::array<vtkIdType, 2>> highlight_edges;
     highlight_edges.reserve(selections_.size());
-    for (const auto& e : selections_)
-        highlight_edges.push_back(e.endpoints);
+    for (const auto& edge : selections_) {
+        if (!hidden.contains(std::minmax(edge.endpoints[0], edge.endpoints[1])))
+            highlight_edges.push_back(edge.endpoints);
+    }
+    if (highlight_edges.empty()) {
+        disableHighlight();
+        return;
+    }
 
     auto edge_poly_data = select_op_.extractEdge(highlight_edges);
     selections_poly_->ShallowCopy(edge_poly_data);

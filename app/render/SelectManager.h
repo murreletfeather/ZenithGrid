@@ -56,8 +56,7 @@ public:
     void setGeometryHighlightVisible(bool visible);
     void setGeometryHighlightVisible(Index component_id, bool visible);
     void setMeshHighlightVisible(bool visible);
-    /** @brief 刷新指定组件的高亮；传入重建前的面或关闭前的独立边时先校正选区。 */
-    void setMeshHighlightVisible(Index component_id, bool visible, vtkPolyData* previous_faces, vtkPolyData* hidden_independent_edges);
+    void setMeshHighlightVisible(Index component_id, bool visible);
     std::unique_ptr<Selection> getSelection();
 
 private:
