@@ -1,6 +1,6 @@
 /**
  * @file MeshPipelineData.h
- * @brief GUI 线程持有的网格基础数据、面隐藏及裁剪管线。
+ * @brief GUI 线程持有的网格基础数据、面/体隐藏及裁剪管线。
  */
 #pragma once
 
@@ -83,7 +83,16 @@ public:
     void isolateFaces(const std::vector<vtkIdType>& face_ids);
     /** @brief 恢复全部人工隐藏面并结束面隔离。 */
     void showAllFaces();
-    /** @brief 沿用当前整体与局部面显隐的反转规则，返回整体开关。 */
+    /** @brief 隐藏有效的原始体 ID，累积并去重；与面隐藏状态相互独立。
+     *  “有效”指 0 <= id < solid_data_ 单元数；因该网格位置下标与原始体 ID 恒等，
+     *  越界 id 被静默忽略。调用方必须传原始体 ID，不能传渲染后下标。 */
+    void hideSolids(const std::vector<vtkIdType>& solid_ids);
+    /** @brief 仅保留指定原始体，隐藏其余所有体；与面隔离相互独立。
+     *  隐藏集为“全部单元下标 − 传入 id”；传入 id 全部越界时结果为隐藏全部体。 */
+    void isolateSolids(const std::vector<vtkIdType>& solid_ids);
+    /** @brief 恢复全部人工隐藏体，不影响面隐藏状态。 */
+    void showAllSolids();
+    /** @brief 反转整体与局部面/体显隐：整体关时恢复并清除局部状态，否则反转非空隐藏集合，返回整体开关。 */
     bool reverseVisibility();
     /** @brief 复制调用线程中的裁剪平面参数，nullptr 表示停用。 */
     void setClipPlane(vtkPlane* plane);
@@ -114,6 +123,23 @@ private:
     vtkSmartPointer<vtkUnstructuredGrid> solid_data_;
     std::shared_ptr<MeshDataSnapshot> prepared_;
     std::vector<vtkIdType> hidden_face_ids_;
+    std::vector<vtkIdType> hidden_solid_ids_; //> 原始体 ID；因 solid_data_ 恒等，等同单元下标
+    //> 可见体网格（未裁剪）与内部线框缓存：由 solids_dirty 驱动，
+    //> 仅在源网格或体隐藏集合实际变化时重算
+    struct SolidOutputs {
+        vtkSmartPointer<vtkUnstructuredGrid> visible_solids_cache;
+        vtkSmartPointer<vtkPolyData> edges_cache;
+        /** @brief 可见体缓存失效标志。
+         *
+         * true ：源网格或体隐藏集合已变化，缓存失效，下一次重建需重算。
+         * false：缓存已按当前输入构建，可复用，不重算。
+         *
+         * 只在加载源网格或体隐藏集合实际变化时置 true；
+         * 只在重建完成后置 false，任何集合改动处都不得置 false。
+         */
+        bool solids_dirty { true };
+    };
+    SolidOutputs solid_outputs_;
     MeshClipPlane clip_;
     // 值域缓存属于本次源数据；筛选仅保存条件，不修改原始属性和连通性。
     std::map<std::string, std::optional<std::array<double, 2>>> scalar_ranges_;

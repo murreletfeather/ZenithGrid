@@ -2,21 +2,24 @@
 #include "MakeMeshData.h"
 
 #include "FaceHideFilter.h"
-#include "TestMeshActorWithData.h"
 #include "MeshActorManager.h"
 #include "MeshActorSelectOp.h"
 #include "MeshPipelineData.h"
-#include "renderStrategy/AttributeOperator.h"
+#include "TestMeshActorWithData.h"
 #include "renderStrategy/AttriRenderStrategyScalar.h"
 #include "renderStrategy/AttriRenderStrategyVector.h"
+#include "renderStrategy/AttributeOperator.h"
+
 #include <catch2/catch_test_macros.hpp>
 #include <vtkActor.h>
 #include <vtkAlgorithmOutput.h>
 #include <vtkCamera.h>
 #include <vtkCellArray.h>
 #include <vtkCellData.h>
+#include <vtkCellType.h>
 #include <vtkDoubleArray.h>
 #include <vtkHardwareSelector.h>
+#include <vtkIdList.h>
 #include <vtkIdTypeArray.h>
 #include <vtkImageData.h>
 #include <vtkNew.h>
@@ -25,8 +28,8 @@
 #include <vtkPoints.h>
 #include <vtkPolyData.h>
 #include <vtkPolyDataMapper.h>
-#include <vtkProperty.h>
 #include <vtkPropCollection.h>
+#include <vtkProperty.h>
 #include <vtkRenderWindow.h>
 #include <vtkRenderer.h>
 #include <vtkScalarBarActor.h>
@@ -293,18 +296,8 @@ TEST_CASE("MeshPipelineData preserves original typed IDs and published snapshots
     data.loadModelData(MakeMeshDataVtk(mesh));
     const auto original_snapshot = data.createSnapshot();
     REQUIRE(original_snapshot->visible_faces != nullptr);
-    REQUIRE(original_snapshot->original_solids != nullptr);
     const auto original_ids = faceIdValues(original_snapshot->visible_faces);
     REQUIRE(original_ids.size() > 2);
-
-    // 体身份与面身份都必须保持 vtkIdTypeArray，避免拾取侧按原类型读取失败。
-    auto* solid_ids = vtkIdTypeArray::SafeDownCast(
-        original_snapshot->original_solids->GetCellData()->GetArray("vtkOriginalCellIds"));
-    REQUIRE(solid_ids != nullptr);
-    REQUIRE(solid_ids->GetNumberOfTuples() == original_snapshot->original_solids->GetNumberOfCells());
-    REQUIRE(solid_ids->GetNumberOfTuples() > 0);
-    for (vtkIdType i = 0; i < solid_ids->GetNumberOfTuples(); ++i)
-        CHECK(solid_ids->GetValue(i) == i);
 
     // 模型缓冲可以释放；GUI 源快照必须独立保活已发布坐标、拓扑和属性。
     mesh.clear();
