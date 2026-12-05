@@ -1223,7 +1223,18 @@ TEST_CASE("Actual QML visibility entries dispatch to the intended components", "
     REQUIRE(viewport->window() == nullptr);
     if (show_scene) {
         notifications.clear();
-        REQUIRE(QMetaObject::invokeMethod(f.tree.get(), "reverseDisplayed"));
+        auto* menu = f.viewport->findChild<QObject*>("viewportVisibilityMenu");
+        REQUIRE(menu);
+        auto* reverse = findMenuItem(*f.viewport, *menu, QStringLiteral("反转显示"));
+        REQUIRE(reverse);
+        // 无元素选中时仍按选择模式反转。面、体模式都不应发出组件显隐变化。
+        for (const auto& mode : { QStringLiteral("Face"), QStringLiteral("Solid") }) {
+            REQUIRE(f.selection_state->setProperty("selectMode", mode));
+            REQUIRE(QMetaObject::invokeMethod(reverse, "triggered"));
+            CHECK(notifications.empty());
+        }
+        REQUIRE(f.selection_state->setProperty("selectMode", QStringLiteral("Component")));
+        REQUIRE(QMetaObject::invokeMethod(reverse, "triggered"));
         REQUIRE(notifications.size() == 3);
         for (const auto& [component_id, visibility] : notifications) {
             CHECK(visibility == std::make_pair(false, false));
@@ -1232,7 +1243,7 @@ TEST_CASE("Actual QML visibility entries dispatch to the intended components", "
     }
 }
 
-TEST_CASE("Actual QML aligns face and component visibility menu entries", "[QML][visibility]")
+TEST_CASE("Actual QML aligns face solid and component visibility menu entries", "[QML][visibility]")
 {
     application();
     QmlFixture f;
@@ -1247,12 +1258,13 @@ TEST_CASE("Actual QML aligns face and component visibility menu entries", "[QML]
         }
     }
     REQUIRE(items.size() == 6);
-    for (const auto& mode : { QString("Face"), QString("Component") }) {
+    for (const auto& mode : { QString("Face"), QString("Solid"), QString("Component") }) {
         f.selection_state->setProperty("selectMode", mode);
         for (bool has_picks : { false, true }) {
             // 传入真实 QSelection，覆盖 C++ 选择快照到 QML 菜单的判断路径。
             auto data = std::make_unique<Selection>();
-            data->type = mode == "Face" ? ElementEnum::Face : ElementEnum::Component;
+            data->type = mode == "Face" ? ElementEnum::Face : mode == "Solid" ? ElementEnum::Solid
+                                                                              : ElementEnum::Component;
             data->component_id = 7;
             if (has_picks)
                 data->ids = { 0, 1 };
@@ -1260,13 +1272,16 @@ TEST_CASE("Actual QML aligns face and component visibility menu entries", "[QML]
             REQUIRE(QMetaObject::invokeMethod(menu, "refreshSelection",
                 Q_ARG(QVariant, QVariant::fromValue(&selection))));
             CHECK(menu->property("hasPicks").toBool() == has_picks);
-            for (const auto& text : { QString("隐藏"), QString("显示"), QString("隔离") })
+            for (const auto& text : { QString("隐藏"), QString("隔离") })
                 CHECK(items.at(text)->property("shown").toBool() == has_picks);
+            CHECK(items.at("显示")->property("shown").toBool() == (has_picks && mode != "Solid"));
             for (const auto& text : { QString("全部隐藏"), QString("全部显示") })
                 CHECK(items.at(text)->property("shown").toBool() == !has_picks);
             CHECK(items.at("反转显示")->property("shown").toBool());
         }
     }
+    f.selection_state->setProperty("selectMode", "Edge");
+    CHECK_FALSE(items.at("反转显示")->property("shown").toBool());
     // 尚未取得选择快照时也应恢复全局操作，不能保留上次菜单的选择状态。
     f.selection_state->setProperty("selectMode", "Face");
     REQUIRE(QMetaObject::invokeMethod(menu, "refreshSelection",

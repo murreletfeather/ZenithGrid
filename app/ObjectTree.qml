@@ -864,10 +864,6 @@ Pane {
         }
     }
 
-    function reverseDisplayed() {
-        App.registry.renderWindow.reverseSceneVisibility()
-    }
-
     Component.onCompleted: {
         App.registry.treeModel = treeModel
         App.registry.objectTree = objectTree

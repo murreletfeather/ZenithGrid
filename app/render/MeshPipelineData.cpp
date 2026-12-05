@@ -474,41 +474,31 @@ void MeshPipelineData::isolateSolids(const std::vector<vtkIdType>& solid_ids)
     }
 }
 
-bool MeshPipelineData::reverseVisibility()
+void MeshPipelineData::reverseElementVisibility()
 {
     assertOwnerThread();
-    if (!visible_) {
-        // 状态 A：整体恢复，同时清除面与体的局部隐藏/隔离状态。
-        showAllFaces();
-        showAllSolids();
-        visible_ = true;
-    } else if (hidden_face_ids_.empty() && hidden_solid_ids_.empty()) {
-        // 状态 B：无任何局部隐藏，整体关闭。
-        visible_ = false;
-    } else {
-        // 状态 C：对每个非空集合独立取补；空集合保持为空不参与取补，
-        // 避免只隐藏体时面被补成全部隐藏。集合按升序重建，保持二分查找前提。
-        if (!hidden_face_ids_.empty() && face_data_) {
-            std::vector<vtkIdType> reversed;
-            for (vtkIdType id = 0; id < face_data_->GetNumberOfCells(); ++id) {
-                if (!std::binary_search(hidden_face_ids_.begin(), hidden_face_ids_.end(), id))
-                    reversed.push_back(id);
-            }
-            hidden_face_ids_ = std::move(reversed);
+    // 按原始单元下标取补集，保留升序。原来没有隐藏的类型也要反转为全部隐藏。
+    const auto reverse_hidden_ids = [](std::vector<vtkIdType>& hidden_ids, vtkIdType cell_count) {
+        std::vector<vtkIdType> reversed;
+        reversed.reserve(static_cast<std::size_t>(cell_count) - hidden_ids.size());
+        auto hidden = hidden_ids.begin();
+        for (vtkIdType id = 0; id < cell_count; ++id) {
+            if (hidden != hidden_ids.end() && *hidden == id)
+                ++hidden;
+            else
+                reversed.push_back(id);
         }
-        if (!hidden_solid_ids_.empty() && solid_data_) {
-            std::vector<vtkIdType> reversed;
-            for (vtkIdType id = 0; id < solid_data_->GetNumberOfCells(); ++id) {
-                if (!std::binary_search(hidden_solid_ids_.begin(), hidden_solid_ids_.end(), id))
-                    reversed.push_back(id);
-            }
-            hidden_solid_ids_ = std::move(reversed);
-            // 仅在体集合实际取补时让可见体缓存失效；纯面取补不影响体缓存。
-            solid_outputs_.solids_dirty = true;
-        }
+        hidden_ids = std::move(reversed);
+    };
+    if (face_data_ && face_data_->GetNumberOfCells() > 0) {
+        reverse_hidden_ids(hidden_face_ids_, face_data_->GetNumberOfCells());
         dirty_ = true;
     }
-    return visible_;
+    if (solid_data_ && solid_data_->GetNumberOfCells() > 0) {
+        reverse_hidden_ids(hidden_solid_ids_, solid_data_->GetNumberOfCells());
+        solid_outputs_.solids_dirty = true;
+        dirty_ = true;
+    }
 }
 
 void MeshPipelineData::setClipPlane(vtkPlane* plane)

@@ -217,12 +217,14 @@ public:
     Q_INVOKABLE void isolateSelectedSolids();
 
     /**
-     * @brief 反转目标组件；几何沿用组件整体开关，网格兼容面/体局部隐藏
-     * @param component_id 目标组件，局部隐藏面/体的反转规则与场景反转一致
+     * @brief 反转目标组件的整体显隐，并清空其网格的面、体局部隐藏。
+     * @param component_id 目标组件
      */
     Q_INVOKABLE void reverseComponentVisibility(Index component_id);
-    /** @brief 反转 GUI 记录的整个网格和几何场景，不依赖对象树提供组件列表。 */
+    /** @brief 反转场景中各组件的整体显隐，并清空网格的面、体局部隐藏。 */
     Q_INVOKABLE void reverseSceneVisibility();
+    /** @brief 同时反转所有已开启网格的面、体显隐，保留组件和几何的整体开关。 */
+    Q_INVOKABLE void reverseMeshElementVisibility();
 
     Q_SLOT void setClick();
 
@@ -306,17 +308,18 @@ private:
         Show,
         Isolate
     };
-    /** @brief 场景级命令：作用于目标组件整体或整个场景，不依赖元素选择。 */
+    /** @brief 无需元素选择的命令：全部显示、组件整体反转或网格元素反转。 */
     enum class SceneOperation {
         ShowAll,
-        Reverse
+        ReverseComponents,
+        ReverseMeshElements
     };
     using SelectedElements = std::unordered_map<Index, std::vector<vtkIdType>>;
     using MeshGenerations = std::unordered_map<Index, std::uint64_t>;
     using GeometryVisibility = std::unordered_map<Index, bool>;
     /** @brief 对选中面或选中体执行隐藏、显示或隔离，结果经渲染队列单向安装。 */
     void applyElementOperation(ElementKind kind, ElementOperation operation);
-    /** @brief 执行场景级操作：ShowAll 忽略 ids；Reverse 按 ids 指定的组件逐个反转。 */
+    /** @brief 执行场景级操作。全部显示忽略 ids，两种反转均按 ids 处理。 */
     void applySceneOperation(SceneOperation operation, const std::vector<Index>& ids = { });
     /** @brief 查询 GUI 记录的有效网格与几何组件并集，供场景反转确定范围。 */
     std::vector<Index> getSceneComponentIds() const;

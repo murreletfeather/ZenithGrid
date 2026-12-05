@@ -591,7 +591,7 @@ void QRenderWindow::reverseComponentVisibility(Index component_id)
     const auto pipeline = mesh_pipeline_data_.find(component_id);
     if ((pipeline != mesh_pipeline_data_.end() && pipeline->second->generation() != 0)
         || geometry_visibility_.contains(component_id))
-        applySceneOperation(SceneOperation::Reverse, { component_id });
+        applySceneOperation(SceneOperation::ReverseComponents, { component_id });
 }
 
 std::vector<Index> QRenderWindow::getSceneComponentIds() const
@@ -612,7 +612,12 @@ void QRenderWindow::reverseSceneVisibility()
 {
     const auto ids = getSceneComponentIds();
     if (!ids.empty())
-        applySceneOperation(SceneOperation::Reverse, ids);
+        applySceneOperation(SceneOperation::ReverseComponents, ids);
+}
+
+void QRenderWindow::reverseMeshElementVisibility()
+{
+    applySceneOperation(SceneOperation::ReverseMeshElements, getSceneComponentIds());
 }
 
 void QRenderWindow::applyElementOperation(ElementKind kind, ElementOperation operation)
@@ -710,22 +715,32 @@ void QRenderWindow::applySceneOperation(SceneOperation operation, const std::vec
                 ? found->second.get()
                 : nullptr;
             const bool mesh_enabled = pipeline && pipeline->isVisibilityEnabled();
-            const bool component_visible = mesh_enabled || (geometry_visibility_.contains(id) && geometry_visibility_.at(id));
+            if (operation == SceneOperation::ReverseMeshElements) {
+                // 局部反转只针对整体开关已开启的网格，组件和几何无需回传新状态。
+                if (mesh_enabled) {
+                    pipeline->reverseElementVisibility();
+                    publish_mesh(id);
+                }
+                continue;
+            }
+            auto geometry = geometry_visibility_.find(id);
+            // 组件由网格或几何任一开启判为显示，两个开关一起转到相反状态。
+            const bool visible = !(mesh_enabled || (geometry != geometry_visibility_.end() && geometry->second));
             if (pipeline) {
-                if (!mesh_enabled && component_visible)
-                    pipeline->setVisibility(false);
-                else
-                    pipeline->reverseVisibility();
+                pipeline->showAllFaces();
+                pipeline->showAllSolids();
+                pipeline->setVisibility(visible);
                 publish_mesh(id);
             }
-            const bool geometry_visible = geometry_visibility_.contains(id) && !component_visible;
-            if (geometry_visibility_.contains(id)) {
-                geometry_updates[id] = geometry_visible;
-                geometry_visibility_[id] = geometry_visible;
+            if (geometry != geometry_visibility_.end()) {
+                geometry_updates[id] = visible;
+                geometry->second = visible;
             }
             notifications.push_back(id);
         }
     }
+    if (operation == SceneOperation::ReverseMeshElements && snapshots.empty())
+        return;
     dispatch_async([this, revision = selection_revision_, snapshots = std::move(snapshots),
                        geometry_updates = std::move(geometry_updates)](vtkRenderWindow*, vtkUserData user_data) {
         auto* vtk = Data::SafeDownCast(user_data);

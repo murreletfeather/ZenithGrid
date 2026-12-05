@@ -192,7 +192,7 @@ TEST_CASE("MeshPipelineData solid visibility preserves snapshots and reuses unch
     data.isolateSolids({ 1 });
     CHECK(data.createSnapshot()->solid_internal_edges == hidden_edges);
 
-    REQUIRE(data.reverseVisibility());
+    data.reverseElementVisibility();
     CHECK(visibleSolidIds(data.createSnapshot()->solid_surface) == std::vector<vtkIdType>({ 0 }));
     CHECK(data.createSnapshot()->solid_internal_edges != hidden_edges);
     data.showAllSolids();
@@ -203,15 +203,37 @@ TEST_CASE("MeshPipelineData solid visibility preserves snapshots and reuses unch
     CHECK(data.createSnapshot()->solid_surface->GetNumberOfCells() == 0);
     CHECK(data.createSnapshot()->solid_internal_edges->GetNumberOfCells() == 0);
 
-    // 整体恢复与重载都清理局部体状态，已经发布的隐藏快照不被后续操作改写。
-    data.setVisibility(false);
-    REQUIRE(data.reverseVisibility());
+    data.reverseElementVisibility();
     CHECK(visibleSolidIds(data.createSnapshot()->solid_surface) == std::vector<vtkIdType>({ 0, 1 }));
+    // 重载清理局部体状态，已发布的隐藏快照保持可读。
     data.hideSolids({ 1 });
     data.loadModelData(MakeMeshDataVtk(mesh));
     CHECK(visibleSolidIds(data.createSnapshot()->solid_surface) == std::vector<vtkIdType>({ 0, 1 }));
     CHECK(visibleSolidIds(hidden->solid_surface) == std::vector<vtkIdType>({ 1 }));
     CHECK(visibleSolidIds(original->solid_surface) == std::vector<vtkIdType>({ 0, 1 }));
+}
+
+//! @brief 只有体存在局部隐藏时，反转仍要同时处理原本全显示的面。
+TEST_CASE("Local mesh reversal complements faces and solids together")
+{
+    auto mesh = MakeMeshData();
+    MeshPipelineData data;
+    data.loadModelData(MakeMeshDataVtk(mesh));
+    const auto original_faces = faceIdValues(data.createSnapshot()->visible_faces);
+    REQUIRE_FALSE(original_faces.empty());
+    data.hideSolids({ 0 });
+
+    data.reverseElementVisibility();
+    const auto reversed = data.createSnapshot();
+    CHECK(reversed->visible);
+    CHECK(reversed->visible_faces->GetNumberOfCells() == 0);
+    CHECK(visibleSolidIds(reversed->solid_surface) == std::vector<vtkIdType>({ 0 }));
+
+    data.reverseElementVisibility();
+    const auto restored = data.createSnapshot();
+    CHECK(restored->visible);
+    CHECK(faceIdValues(restored->visible_faces) == original_faces);
+    CHECK(visibleSolidIds(restored->solid_surface) == std::vector<vtkIdType>({ 1 }));
 }
 
 //! @brief 裁剪只剔除体，不得压缩幸存体的原始 ID（拾取与隐藏共用该 ID 空间）。

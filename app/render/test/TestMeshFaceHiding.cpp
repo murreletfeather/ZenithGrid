@@ -540,7 +540,7 @@ TEST_CASE("hideFaces ignores duplicate and invalid IDs and showAllFaces restores
     REQUIRE(faceIdValues(output) == expected);
 }
 
-TEST_CASE("reverseVisibility complements hidden faces and preserves clipping")
+TEST_CASE("Local mesh reversal complements hidden faces and preserves clipping")
 {
     FaceHidingEnv env;
     const auto original_ids = faceIdValues(env.faceOutput());
@@ -552,26 +552,20 @@ TEST_CASE("reverseVisibility complements hidden faces and preserves clipping")
     env.actor->hideFaces({ 0, 2 });
     const auto partially_visible = faceIdValues(env.faceOutput());
 
-    REQUIRE(env.actor->reverseVisibility());
+    env.actor->reverseElementVisibility();
     CHECK(faceIdValues(env.faceOutput()) == std::vector<vtkIdType>({ 0, 2 }));
-    REQUIRE(env.actor->reverseVisibility());
+    env.actor->reverseElementVisibility();
     CHECK(faceIdValues(env.faceOutput()) == partially_visible);
     env.actor->setClipPlane(nullptr);
     CHECK(faceIdValues(env.faceOutput()) == partially_visible);
 
-    // 整体隐藏必须按实际不可见状态反转，不能只恢复之前剩余的面。
-    env.actor->setVisibility(false);
-    REQUIRE(env.actor->reverseVisibility());
+    // 面全显与全隐互换时，网格开关仍保持开启。
+    env.actor->showAllFaces();
+    env.actor->reverseElementVisibility();
     CHECK(env.actor->isVisible());
-    CHECK(faceIdValues(env.faceOutput()) == original_ids);
-    CHECK_FALSE(env.actor->reverseVisibility());
-    CHECK_FALSE(env.actor->isVisible());
-    REQUIRE(env.actor->reverseVisibility());
-    CHECK(faceIdValues(env.faceOutput()) == original_ids);
-
-    env.actor->hideFaces(original_ids);
     CHECK(env.faceOutput()->GetNumberOfCells() == 0);
-    REQUIRE(env.actor->reverseVisibility());
+    env.actor->reverseElementVisibility();
+    CHECK(env.actor->isVisible());
     CHECK(faceIdValues(env.faceOutput()) == original_ids);
 }
 
@@ -763,10 +757,10 @@ TEST_CASE("showAllFaces restores triangular surface wireframe after extensive hi
         REQUIRE(selection != nullptr);
         countInteriorEdgePixels(*window);
         // 反转也会切换面连通性，必须保留实际线框绘制能力。
-        REQUIRE(env.actor->reverseVisibility());
+        env.actor->reverseElementVisibility();
         REQUIRE(env.faceOutput()->GetNumberOfCells() == original_count - 128);
         REQUIRE(countInteriorEdgePixels(*window) > 1000);
-        REQUIRE(env.actor->reverseVisibility());
+        env.actor->reverseElementVisibility();
         REQUIRE(env.faceOutput()->GetNumberOfCells() == 128);
         env.actor->isolateFaces(hidden_ids);
         REQUIRE(env.faceOutput()->GetNumberOfCells() == original_count - 128);

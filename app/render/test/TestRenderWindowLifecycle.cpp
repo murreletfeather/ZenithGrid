@@ -2,6 +2,7 @@
  * @file TestRenderWindowLifecycle.cpp
  * @brief 视口场景图销毁与重建的资源生命周期回归测试
  */
+#include "ComponentData.h"
 #include "GeometryActor.h"
 #include "GeometryActorManager.h"
 #include "GeometryActorSelectOp.h"
@@ -10,20 +11,22 @@
 #include "MakeMeshData.h"
 #include "MakeMeshDataVtk.h"
 #include "MeshActorManager.h"
+#include "ModelLayer.h"
 #include "QRenderWindow.h"
 #include "QRenderWindowStyle.h"
+#include "SessionQuery.h"
 #include "ViewportOrientationRepresentation.h"
 #include "renderStrategy/AttributeOperator.h"
 #include <vtkActor2D.h>
 #include <vtkCallbackCommand.h>
 #include <vtkCamera.h>
+#include <vtkCellData.h>
 #include <vtkCubeSource.h>
 #include <vtkDisplaySizedImplicitPlaneRepresentation.h>
 #include <vtkDisplaySizedImplicitPlaneWidget.h>
-#include <vtkCellData.h>
 #include <vtkGenericOpenGLRenderWindow.h>
-#include <vtkImageData.h>
 #include <vtkIdTypeArray.h>
+#include <vtkImageData.h>
 #include <vtkObjectFactory.h>
 #include <vtkOpenGLTexture.h>
 #include <vtkPartitionedDataSet.h>
@@ -35,9 +38,10 @@
 
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <QGuiApplication>
-#include <catch2/catch_approx.hpp>
 #include <QQmlEngine>
 #include <QQmlExpression>
+#include <QScopeGuard>
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <vtkActor.h>
 #include <vtkRenderWindowInteractor.h>
@@ -48,6 +52,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -739,6 +744,103 @@ TEST_CASE("QRenderWindow discards stale selection snapshots after mesh reload")
     window->RemoveRenderer(data->overlay_renderer_);
     window->RemoveRenderer(data->renderer_);
     user_data = nullptr;
+}
+
+//! @brief 网格局部反转与组件整体反转使用独立的显隐规则。
+TEST_CASE("QRenderWindow keeps element and component reversal separate", "[visibility][no-window]")
+{
+    testApplication();
+    ModelLayer model;
+    ComponentDatas components;
+    const auto shape = BRepPrimAPI_MakeSphere(1.0).Shape();
+    for (int i = 0; i < 2; ++i) {
+        auto component = std::make_unique<ComponentData>();
+        component->mesh = std::make_unique<MeshData>(MakeMeshData());
+        // 演示网格的块由 MakeMeshDataVtk 单独展开，此处实际会话查询不需要这些块。
+        component->mesh->blocks_.clear();
+        component->geometry = std::make_unique<GeometryData>();
+        component->geometry->setRootShape(shape);
+        components.push_back(std::move(component));
+    }
+    const Index model_id = model.addModel("reverse fixture", std::move(components));
+    const auto ids = model.modelById(model_id)->componentIds();
+    session::SessionQuery session_query(model);
+    QModelQuery query(&session_query);
+    struct InspectableRenderWindow : QRenderWindow {
+        using QRenderWindow::queueSelection;
+    } item;
+    item.setModelQuery(&query);
+    item.onModelChanged(model_id);
+
+    // 用新场景重放 GUI 快照，读取最终渲染输出，无需创建原生窗口。
+    const auto inspect = [&](auto check_scene) {
+        vtkNew<vtkGenericOpenGLRenderWindow> window;
+        window->SetReadyForRendering(false);
+        vtkNew<vtkRenderWindowInteractor> interactor;
+        interactor->EnableRenderOff();
+        interactor->SetRenderWindow(window);
+        auto user_data = item.initializeVTK(window);
+        auto* scene = QRenderWindow::Data::SafeDownCast(user_data);
+        REQUIRE(scene);
+        const auto cleanup = qScopeGuard([&] {
+            item.destroyingVTK(window, user_data);
+            window->RemoveRenderer(scene->overlay_renderer_);
+            window->RemoveRenderer(scene->renderer_);
+        });
+        check_scene(*scene);
+    };
+
+    // 两个组件各隐藏一个面和一个体，避免只测到空隐藏集合。
+    inspect([&](auto& scene) {
+        const auto generation_a = scene.mesh_actor_manager_->getComponentActor(ids[0])->dataGeneration();
+        const auto generation_b = scene.mesh_actor_manager_->getComponentActor(ids[1])->dataGeneration();
+        const auto hide = [&](auto operation, bool face_mode) {
+            auto selection = std::make_shared<Selection>();
+            selection->type = face_mode ? ElementEnum::Face : ElementEnum::Solid;
+            if (face_mode)
+                item.queueSelection(selection, { { ids[0], { 0 } }, { ids[1], { 0 } } },
+                    { { ids[0], generation_a }, { ids[1], generation_b } }, { }, { }, item.selectionRevision());
+            else
+                item.queueSelection(selection, { }, { }, { { ids[0], { 0 } }, { ids[1], { 0 } } },
+                    { { ids[0], generation_a }, { ids[1], generation_b } }, item.selectionRevision());
+            QCoreApplication::processEvents();
+            (item.*operation)();
+        };
+        hide(&QRenderWindow::hideSelectedFaces, true);
+        hide(&QRenderWindow::hideSelectedSolids, false);
+    });
+    item.setComponentVisibility(ids[1], false);
+
+    // 比较面数和原始体 ID，避免把体表面片数当作体数。
+    const auto check_component = [&](const auto& scene, int index, bool visible, vtkIdType faces, std::vector<vtkIdType> solids) {
+        const auto actor = scene.mesh_actor_manager_->getComponentActor(ids[index]);
+        const auto geometry = scene.geometry_actor_manager_->getComponentActor(ids[index]);
+        REQUIRE(actor);
+        REQUIRE(geometry);
+        CHECK(actor->isVisibilityEnabled() == visible);
+        CHECK(geometry->isVisible() == visible);
+        AttributeOperator attributes(actor.get());
+        CHECK(attributes.getFaceMapper()->GetInput()->GetNumberOfCells() == faces);
+        const auto* solid_ids = vtkIdTypeArray::SafeDownCast(
+            attributes.getSolidMapper()->GetInput()->GetCellData()->GetArray("vtkOriginalCellIds"));
+        REQUIRE(solid_ids);
+        std::set<vtkIdType> actual;
+        for (vtkIdType i = 0; i < solid_ids->GetNumberOfValues(); ++i)
+            actual.insert(solid_ids->GetValue(i));
+        CHECK(actual == std::set<vtkIdType>(solids.begin(), solids.end()));
+    };
+    const auto face_count = static_cast<vtkIdType>(model.findComponent(ids[0])->mesh->face_vertices_offset_.size() - 1);
+    REQUIRE(face_count > 2);
+    item.reverseMeshElementVisibility();
+    inspect([&](auto& scene) {
+        check_component(scene, 0, true, 1, { 0 });
+        check_component(scene, 1, false, face_count - 1, { 1 });
+    });
+    item.reverseSceneVisibility();
+    inspect([&](auto& scene) {
+        check_component(scene, 0, false, face_count, { 0, 1 });
+        check_component(scene, 1, true, face_count, { 0, 1 });
+    });
 }
 
 TEST_CASE("QRenderWindow applies requested surface precision across scene rebuilds", "[precision]")

@@ -892,8 +892,13 @@ Page {
 
             StyledMenuItem {
                 text: "反转显示"
-                shown: true
-                onTriggered: App.registry.objectTree.reverseDisplayed()
+                shown: viewportMenu.faceMode || viewportMenu.solidMode || App.selection.selectMode === "Component"
+                onTriggered: {
+                    if (viewportMenu.faceMode || viewportMenu.solidMode)
+                        myItem.reverseMeshElementVisibility()
+                    else if (App.selection.selectMode === "Component")
+                        myItem.reverseSceneVisibility()
+                }
             }
         }
     }
