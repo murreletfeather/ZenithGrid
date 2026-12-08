@@ -2,11 +2,13 @@
 #include "GeometryActorManagerSelectOp.h"
 #include "GeometryActorSelectOp.h"
 #include "GeometrySelectorHighlight.h"
+#include "MeshAreaPick.h"
 #include "Selection.h"
 
 #include <IVtkTools_ShapePicker.hxx>
 #include <NCollection_List.hxx>
 #include <vtkCompositePolyDataMapper.h>
+#include <vtkDataObject.h>
 #include <vtkPartitionedDataSet.h>
 #include <vtkRenderer.h>
 
@@ -89,6 +91,99 @@ void GeometrySelectManager::select(double posx, double posy, SelectOp op)
     }
 }
 
+void GeometrySelectManager::selectAreaNonPenetrating(int xmin, int ymin, int xmax, int ymax, SelectOp op)
+{
+    const bool pick_lines = (select_mode_ == SelectMode::GeometryEdge || select_mode_ == SelectMode::GeometryVertex);
+
+    std::vector<vtkActor*> targets;
+    std::map<vtkProp*, Index> pick_prop_to_comp;
+    for (Index comp_id : op_->getAllComponentIds()) {
+        auto select_op = op_->getSelectOp(comp_id);
+        if (!select_op || !select_op->isVisible())
+            continue;
+        vtkActor& poly = select_op->getPolyActor();
+        if (pick_lines) {
+            vtkActor& line = select_op->getLineActor();
+            targets.push_back(&poly);
+            targets.push_back(&line);
+            pick_prop_to_comp[&line] = comp_id;
+        } else {
+            targets.push_back(&poly);
+            pick_prop_to_comp[&poly] = comp_id;
+        }
+    }
+    if (targets.empty())
+        return;
+
+    auto hits = area_pick::executeAreaPicks(renderer_, targets,
+        xmin, ymin, xmax, ymax, vtkDataObject::FIELD_ASSOCIATION_CELLS);
+    if (hits.empty())
+        return;
+
+    for (const auto& [actor_prop, cell_ids] : hits) {
+        auto it = pick_prop_to_comp.find(actor_prop);
+        if (it == pick_prop_to_comp.end() || cell_ids.empty())
+            continue;
+        const Index comp_id = it->second;
+
+        auto select_op = op_->getSelectOp(comp_id);
+        if (!select_op)
+            continue;
+        auto* picked = vtkActor::SafeDownCast(actor_prop);
+        if (!picked)
+            continue;
+
+        auto* sel = getOrCreateSelector(comp_id);
+        if (!sel)
+            continue;
+
+        if (select_mode_ == SelectMode::GeometrySolid) {
+            std::set<GeomSolidId> applied;
+            for (vtkIdType cell_id : cell_ids) {
+                auto subId = select_op->subshapeIdOfCell(*picked, cell_id);
+                if (!subId)
+                    continue;
+                GeomSolidId solidId = kInvalidGeomSolidId;
+                std::vector<IVtk_IdType> faceSubIds;
+                if (!select_op->resolveSolidOfSubshape(*subId, solidId, faceSubIds))
+                    continue;
+                if (!applied.insert(solidId).second)
+                    continue;
+                static_cast<GeometrySolidSelectorHighlight*>(sel)->toggleSolid(solidId, faceSubIds, op);
+            }
+            continue;
+        }
+
+        std::map<IVtk_IdType, Index> picked_map;
+        for (vtkIdType cell_id : cell_ids) {
+            auto subId = select_op->subshapeIdOfCell(*picked, cell_id);
+            if (!subId)
+                continue;
+            auto geomId = select_op->resolveSubshapeGeomId(*subId, select_mode_);
+            if (!geomId)
+                continue;
+            picked_map.emplace(*subId, *geomId);
+        }
+
+        switch (select_mode_) {
+        case SelectMode::GeometryFace:
+            for (const auto& [subId, geomId] : picked_map)
+                static_cast<GeometryFaceSelectorHighlight*>(sel)->toggle(subId, geomId, op);
+            break;
+        case SelectMode::GeometryEdge:
+            for (const auto& [subId, geomId] : picked_map)
+                static_cast<GeometryEdgeSelectorHighlight*>(sel)->toggle(subId, geomId, op);
+            break;
+        case SelectMode::GeometryVertex:
+            for (const auto& [subId, geomId] : picked_map)
+                static_cast<GeometryVertexSelectorHighlight*>(sel)->toggle(subId, geomId, op);
+            break;
+        default:
+            break;
+        }
+    }
+}
+
 void GeometrySelectManager::selectArea(int xmin, int ymin, int xmax, int ymax, SelectOp op)
 {
     if (this->select_mode_ == SelectMode::None)
@@ -96,6 +191,11 @@ void GeometrySelectManager::selectArea(int xmin, int ymin, int xmax, int ymax, S
 
     if (!op_->hasRegisteredComponents())
         return;
+
+    if (!penetrating_) {
+        selectAreaNonPenetrating(xmin, ymin, xmax, ymax, op);
+        return;
+    }
 
     picker_->SetAreaSelection(true);
     const int n = picker_->Pick(xmin, ymin, xmax, ymax, renderer_);
@@ -157,6 +257,16 @@ void GeometrySelectManager::selectArea(int xmin, int ymin, int xmax, int ymax, S
             break;
         }
     }
+}
+
+void GeometrySelectManager::setPenetrating(bool enabled)
+{
+    penetrating_ = enabled;
+}
+
+bool GeometrySelectManager::isPenetrating() const
+{
+    return penetrating_;
 }
 
 void GeometrySelectManager::setSelectMode(SelectMode select_mode)
