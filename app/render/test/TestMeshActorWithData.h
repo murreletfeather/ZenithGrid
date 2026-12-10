@@ -59,13 +59,6 @@ public:
         publishData();
     }
 
-    /** @brief 反转面、体的局部显隐，并安装更新后的数据。 */
-    void reverseElementVisibility()
-    {
-        data_.reverseElementVisibility();
-        publishData();
-    }
-
     /** @brief 在测试所属线程更新整单元裁剪，并发布其输出。 */
     void setClipPlane(vtkPlane* plane)
     {

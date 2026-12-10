@@ -68,6 +68,25 @@ vtkUnstructuredGrid* MeshActorSelectOp::getClippedSolidData() const
     return nullptr;
 }
 
+bool MeshActorSelectOp::isSolidSelectable(vtkIdType id) const
+{
+    const auto& snapshot = mesh_actor_->data_snapshot_;
+    if (!snapshot || id < 0 || id >= snapshot->original_solids->GetNumberOfCells())
+        return false;
+
+    // 原始体编号连续，无过滤时直接用下标判定。
+    if (snapshot->clipped_solids == snapshot->original_solids)
+        return true;
+    auto* ids = vtkIdTypeArray::SafeDownCast(snapshot->clipped_solids->GetCellData()->GetArray("vtkOriginalCellIds"));
+    if (!ids)
+        return false;
+    for (vtkIdType i = 0; i < ids->GetNumberOfValues(); ++i) {
+        if (ids->GetValue(i) == id)
+            return true;
+    }
+    return false;
+}
+
 bool MeshActorSelectOp::isVisible() const
 {
     return mesh_actor_->isVisible();

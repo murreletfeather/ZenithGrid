@@ -173,8 +173,7 @@ TEST_CASE("MeshPipelineData solid visibility preserves snapshots and reuses unch
     const auto hidden = data.createSnapshot();
     CHECK(visibleSolidIds(hidden->solid_surface) == std::vector<vtkIdType>({ 1 }));
     CHECK(faceIdValues(hidden->visible_faces) == faceIdValues(original->visible_faces));
-    CHECK(hidden->solid_internal_edges != original->solid_internal_edges);
-    CHECK(hidden->solid_internal_edges->GetNumberOfCells() < original->solid_internal_edges->GetNumberOfCells());
+    CHECK(hidden->solid_internal_edges == original->solid_internal_edges);
     auto* hidden_edges = hidden->solid_internal_edges.GetPointer();
     data.hideSolids({ 0, -1, 2 });
     CHECK(data.createSnapshot()->solid_internal_edges == hidden_edges);
@@ -192,18 +191,15 @@ TEST_CASE("MeshPipelineData solid visibility preserves snapshots and reuses unch
     data.isolateSolids({ 1 });
     CHECK(data.createSnapshot()->solid_internal_edges == hidden_edges);
 
-    data.reverseElementVisibility();
-    CHECK(visibleSolidIds(data.createSnapshot()->solid_surface) == std::vector<vtkIdType>({ 0 }));
-    CHECK(data.createSnapshot()->solid_internal_edges != hidden_edges);
     data.showAllSolids();
     CHECK(visibleSolidIds(data.createSnapshot()->solid_surface) == std::vector<vtkIdType>({ 0, 1 }));
-    CHECK(faceIdValues(data.createSnapshot()->visible_faces) == std::vector<vtkIdType>({ 0 }));
+    CHECK(faceIdValues(data.createSnapshot()->visible_faces).size() + 1 == faceIdValues(original->visible_faces).size());
     data.isolateSolids({ 0 });
     data.hideSolids({ 0 });
     CHECK(data.createSnapshot()->solid_surface->GetNumberOfCells() == 0);
-    CHECK(data.createSnapshot()->solid_internal_edges->GetNumberOfCells() == 0);
+    CHECK(data.createSnapshot()->solid_internal_edges == original->solid_internal_edges);
 
-    data.reverseElementVisibility();
+    data.showAllSolids();
     CHECK(visibleSolidIds(data.createSnapshot()->solid_surface) == std::vector<vtkIdType>({ 0, 1 }));
     // 重载清理局部体状态，已发布的隐藏快照保持可读。
     data.hideSolids({ 1 });
@@ -211,29 +207,6 @@ TEST_CASE("MeshPipelineData solid visibility preserves snapshots and reuses unch
     CHECK(visibleSolidIds(data.createSnapshot()->solid_surface) == std::vector<vtkIdType>({ 0, 1 }));
     CHECK(visibleSolidIds(hidden->solid_surface) == std::vector<vtkIdType>({ 1 }));
     CHECK(visibleSolidIds(original->solid_surface) == std::vector<vtkIdType>({ 0, 1 }));
-}
-
-//! @brief 只有体存在局部隐藏时，反转仍要同时处理原本全显示的面。
-TEST_CASE("Local mesh reversal complements faces and solids together")
-{
-    auto mesh = MakeMeshData();
-    MeshPipelineData data;
-    data.loadModelData(MakeMeshDataVtk(mesh));
-    const auto original_faces = faceIdValues(data.createSnapshot()->visible_faces);
-    REQUIRE_FALSE(original_faces.empty());
-    data.hideSolids({ 0 });
-
-    data.reverseElementVisibility();
-    const auto reversed = data.createSnapshot();
-    CHECK(reversed->visible);
-    CHECK(reversed->visible_faces->GetNumberOfCells() == 0);
-    CHECK(visibleSolidIds(reversed->solid_surface) == std::vector<vtkIdType>({ 0 }));
-
-    data.reverseElementVisibility();
-    const auto restored = data.createSnapshot();
-    CHECK(restored->visible);
-    CHECK(faceIdValues(restored->visible_faces) == original_faces);
-    CHECK(visibleSolidIds(restored->solid_surface) == std::vector<vtkIdType>({ 1 }));
 }
 
 //! @brief 裁剪只剔除体，不得压缩幸存体的原始 ID（拾取与隐藏共用该 ID 空间）。
@@ -289,6 +262,12 @@ TEST_CASE("MeshPipelineData maps hidden solid ids onto filtered range output")
     CHECK(visibleSolidIds(data.createSnapshot()->solid_surface) == std::vector<vtkIdType>({ 1 }));
     data.hideSolids({ 1 });
     CHECK(data.createSnapshot()->solid_surface->GetNumberOfCells() == 0);
+    CHECK(data.createSnapshot()->clipped_solids->GetNumberOfCells() == 0);
+
+    // 范围关闭后按当前隐藏集合生成未裁剪的缓存，避免复用范围生效前的结果。
+    data.setScalarConfig(std::nullopt);
+    data.setClipPlane(nullptr);
+    CHECK(visibleSolidIds(data.createSnapshot()->solid_surface) == std::vector<vtkIdType>({ 0 }));
 }
 
 //! @brief 零单元输入按透传统一处理：保留点集，不再走独立的提前返回分支。
@@ -311,4 +290,31 @@ TEST_CASE("SolidHideFilter passes through empty grids with points intact")
     filter->Update();
     CHECK(filter->GetOutput()->GetNumberOfCells() == 0);
     CHECK(filter->GetOutput()->GetPoints() == input->GetPoints());
+}
+
+//! @brief 隔离关闭未选网格时复用既有输出，重新显示才补算待处理的裁剪。
+TEST_CASE("Hidden mesh snapshot defers pending clip rebuild until shown")
+{
+    auto mesh = MakeMeshData();
+    MeshPipelineData data;
+    data.loadModelData(MakeMeshDataVtk(mesh));
+    const auto original = data.createSnapshot();
+    data.setVisibility(false);
+    MeshClipPlane plane;
+    plane.enabled = true;
+    plane.origin = { 2.0, 0.0, 0.0 };
+    plane.normal = { -1.0, 0.0, 0.0 };
+    data.setClipPlane(plane);
+    const auto hidden = data.createSnapshot(true);
+    CHECK_FALSE(hidden->visible);
+    CHECK_FALSE(hidden->mesh_outputs_rebuilt);
+    CHECK(hidden->output_revision == original->output_revision);
+    CHECK(hidden->clipped_solids == original->clipped_solids);
+
+    data.setVisibility(true);
+    const auto shown = data.createSnapshot();
+    CHECK(shown->mesh_outputs_rebuilt);
+    CHECK(shown->output_revision > hidden->output_revision);
+    CHECK(visibleSolidIds(shown->solid_surface) == std::vector<vtkIdType> { 1 });
+    CHECK(shown->solid_internal_edges == original->solid_internal_edges);
 }

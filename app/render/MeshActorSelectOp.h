@@ -68,6 +68,9 @@ public:
      */
     vtkUnstructuredGrid* getClippedSolidData() const;
 
+    /** @brief 判断原始体 ID 是否仍在当前可见体集合中。 */
+    bool isSolidSelectable(vtkIdType id) const;
+
     bool isVisible() const;
 
     /**

@@ -46,7 +46,11 @@ struct MeshDataSnapshot {
     std::uint64_t revision { };
     /** @brief 本次生成快照时是否重建可见网格输出；缓存重放不依据此标记。 */
     bool mesh_outputs_rebuilt { false };
+    /** @brief 生成当前拾取输出时的快照版本，仅重建输出时更新。 */
+    std::uint64_t output_revision { };
     bool visible { true };
+    /** @brief 全场景元素隔离时，只绘制并拾取保留单元。 */
+    bool elements_isolated { false };
     MeshClipPlane clip;
     std::optional<ScalarDisplayConfig> scalar_config;
     std::shared_ptr<const MeshData> source;
@@ -94,8 +98,10 @@ public:
     void isolateSolids(const std::vector<vtkIdType>& solid_ids);
     /** @brief 恢复全部人工隐藏体，不影响面隐藏状态。 */
     void showAllSolids();
-    /** @brief 同时反转原始面与体的局部隐藏集合，保留网格整体开关。 */
-    void reverseElementVisibility();
+    /** @brief 只保留指定面和体，并停用隔离范围内的独立边及附属绘制。 */
+    void isolateElements(const std::vector<vtkIdType>& face_ids, const std::vector<vtkIdType>& solid_ids);
+    /** @brief 恢复面、体和独立边的正常绘制，保留裁剪与属性范围。 */
+    void restoreElements();
     /** @brief 复制调用线程中的裁剪平面参数，nullptr 表示停用。 */
     void setClipPlane(vtkPlane* plane);
     /** @brief 应用来自渲染控件的裁剪值快照。 */
@@ -104,8 +110,8 @@ public:
     std::optional<std::array<double, 2>> scalarRange(const std::string& attribute);
     /** @brief 校验并保存完整显示配置，空值取消着色和筛选；无效参数不改变当前结果。 */
     void setScalarConfig(std::optional<ScalarDisplayConfig> config);
-    /** @brief 按需生成可见网格输出，发布携带本次重建标记和递增版本的快照。 */
-    std::shared_ptr<const MeshDataSnapshot> createSnapshot();
+    /** @brief 按需生成可见网格输出，发布带重建标记和递增版本的快照。允许隐藏时推迟待处理的重建。 */
+    std::shared_ptr<const MeshDataSnapshot> createSnapshot(bool defer_hidden_rebuild = false);
     /** @brief 返回原始网格代次，用于丢弃旧选择消息。 */
     std::uint64_t generation() const { return generation_; }
 
@@ -126,27 +132,14 @@ private:
     std::shared_ptr<MeshDataSnapshot> prepared_;
     std::vector<vtkIdType> hidden_face_ids_;
     std::vector<vtkIdType> hidden_solid_ids_; //> 原始体 ID；因 solid_data_ 恒等，等同单元下标
-    //> 可见体网格（未裁剪）与内部线框缓存：由 solids_dirty 驱动，
-    //> 仅在源网格或体隐藏集合实际变化时重算
-    struct SolidOutputs {
-        vtkSmartPointer<vtkUnstructuredGrid> visible_solids_cache;
-        vtkSmartPointer<vtkPolyData> edges_cache;
-        /** @brief 可见体缓存失效标志。
-         *
-         * true ：源网格或体隐藏集合已变化，缓存失效，下一次重建需重算。
-         * false：缓存已按当前输入构建，可复用，不重算。
-         *
-         * 只在加载源网格或体隐藏集合实际变化时置 true；
-         * 只在重建完成后置 false，任何集合改动处都不得置 false。
-         */
-        bool solids_dirty { true };
-    };
-    SolidOutputs solid_outputs_;
+    /** @brief 未裁剪的可见体缓存。体隐藏变化或网格重载时清空。 */
+    vtkSmartPointer<vtkUnstructuredGrid> visible_solids_cache_;
     MeshClipPlane clip_;
     // 值域缓存属于本次源数据；筛选仅保存条件，不修改原始属性和连通性。
     std::map<std::string, std::optional<std::array<double, 2>>> scalar_ranges_;
     std::optional<ScalarDisplayConfig> scalar_config_;
     bool visible_ { true };
+    bool elements_isolated_ { false };
     bool dirty_ { true };
     std::uint64_t generation_ { };
     std::uint64_t revision_ { };

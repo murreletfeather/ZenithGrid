@@ -858,17 +858,6 @@ Page {
                 shown: !viewportMenu.hasPicks
                 onTriggered: App.registry.objectTree.showAllNodes()
             }
-
-            StyledMenuItem {
-                text: "反转显示"
-                shown: viewportMenu.faceMode || viewportMenu.solidMode || App.selection.selectMode === "Component"
-                onTriggered: {
-                    if (viewportMenu.faceMode || viewportMenu.solidMode)
-                        myItem.reverseMeshElementVisibility()
-                    else if (App.selection.selectMode === "Component")
-                        myItem.reverseSceneVisibility()
-                }
-            }
         }
     }
 
