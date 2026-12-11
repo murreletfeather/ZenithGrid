@@ -121,16 +121,6 @@ install(TARGETS ${MYNAME}
 #    - 这里要列举实际用到的模块动态库目录，否则无法复制对应的运行时依赖
 #    - wasm 全静态链接，无动态库依赖扫描与 QML 部署脚本
 if(NOT EMSCRIPTEN)
-if(APPLE)
-    set(mcp_license_dir "${MYNAME}.app/Contents/Resources")
-else()
-    set(mcp_license_dir "${CMAKE_INSTALL_BINDIR}")
-endif()
-install(FILES mcp/third_party/cpp-httplib/LICENSE
-    DESTINATION "${mcp_license_dir}"
-    RENAME cpp-httplib-LICENSE.txt
-    COMPONENT ${MYNAME}
-)
 set(DEPENDENCY_DIRECTORIES
     $<TARGET_FILE_DIR:VTK::CommonCore>
     $<TARGET_FILE_DIR:TKernel>

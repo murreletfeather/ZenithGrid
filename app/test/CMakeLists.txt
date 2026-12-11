@@ -214,9 +214,3 @@ qt_add_resources(TestWallpaperBackground wallpaper_background
     PREFIX "/wallpaper-bg"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/.."
     FILES ../WallpaperBackground.qml)
-if(TARGET LocalMcp AND TARGET CreateBoxPlugin)
-    precess_add_test(TestLocalMcp TestLocalMcp.cpp)
-    precess_test_link_libraries(TestLocalMcp LocalMcp Qt6::Network)
-    target_compile_definitions(TestLocalMcp PRIVATE PRECESS_CREATE_BOX_PLUGIN="$<TARGET_FILE:CreateBoxPlugin>")
-    add_dependencies(TestLocalMcp CreateBoxPlugin)
-endif()

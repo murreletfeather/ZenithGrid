@@ -18,9 +18,6 @@ namespace session {
 class Session;
 }
 class ModelLayer;
-#ifndef __EMSCRIPTEN__
-class QLocalMcpServer;
-#endif
 
 class QModelManager : public QObject {
     Q_OBJECT
@@ -36,7 +33,6 @@ class QModelManager : public QObject {
     Q_PROPERTY(QUndoStackAdaptor* undoStack READ getUndoStackAdaptor CONSTANT)
     Q_PROPERTY(QPythonRuntime* pythonRuntime READ getPythonRuntime CONSTANT)
     Q_PROPERTY(QTaskStatus* taskStatus READ getTaskStatus CONSTANT)
-    Q_PROPERTY(bool mcpAvailable READ isMcpAvailable NOTIFY mcpAvailabilityChanged)
 public:
     explicit QModelManager(std::string_view argv0, QObject* parent = nullptr);
     ~QModelManager();
@@ -56,9 +52,6 @@ public:
     QUndoStackAdaptor* getUndoStackAdaptor() const;
     QPythonRuntime* getPythonRuntime() const;
     QTaskStatus* getTaskStatus() const;
-    void startMcpServer();
-    bool isMcpAvailable() const;
-    Q_INVOKABLE void copyMcpConnectionInfo() const;
 
     static std::string_view argv0; //> 命令行参数 argv[0]，用于插件加载等需要程序路径的场景，由 main 函数在程序启动时设置，被传入 ModelManager 构造函数以供其使用
     /**
@@ -72,8 +65,6 @@ signals:
     void modelUpdated(int id);
     void modelNameChanged(int id, const QString& newName);
     void geometryLoadFailed(const QString& message);
-    void mcpAvailabilityChanged();
-    void mcpFirstModelCreated();
 
 private:
     std::unique_ptr<session::Session> session_; //> 会话组合根（模型层/undo 栈/事件总线/四系统），析构先于 Qt 适配器（见 ~QModelManager）
@@ -90,9 +81,4 @@ private:
     std::unique_ptr<systems::feature::QFeatureSystemAdaptor> feature_adaptor_;
     std::unique_ptr<QUndoStackAdaptor> undo_adaptor_;
     std::unique_ptr<systems::QSystemPluginManager> q_plugin_manager_;
-#ifndef __EMSCRIPTEN__
-    std::unique_ptr<QLocalMcpServer> mcp_server_;
-    QString mcp_url_;
-    QByteArray mcp_token_;
-#endif
 };

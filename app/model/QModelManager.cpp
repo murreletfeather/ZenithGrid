@@ -11,15 +11,6 @@
 #include "SystemPluginManager.h"
 #include "UndoStack.h"
 
-#ifndef __EMSCRIPTEN__
-#include "QLocalMcpServer.h"
-#include <QClipboard>
-#include <QGuiApplication>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QRegularExpression>
-#include <QUuid>
-#endif
 #include <QUrl>
 #include <filesystem>
 #include <spdlog/spdlog.h>
@@ -133,9 +124,6 @@ QModelManager::QModelManager(std::string_view argv0, QObject* parent)
 
 QModelManager::~QModelManager()
 {
-#ifndef __EMSCRIPTEN__
-    mcp_server_.reset();
-#endif
     // QML 引擎可能正在清理单例；停任务、退出功能和回滚预览仍需完成，
     // 但不能再向界面发信号，否则会重入已在销毁的 QML 单例。
     const QObjectList publishers {
@@ -245,64 +233,6 @@ QPythonRuntime* QModelManager::getPythonRuntime() const
 QTaskStatus* QModelManager::getTaskStatus() const
 {
     return task_status_.get();
-}
-
-void QModelManager::startMcpServer()
-{
-#ifndef __EMSCRIPTEN__
-    if (mcp_server_)
-        return;
-    bool valid_port = false;
-    const int port = qEnvironmentVariableIntValue("ZENITHGRID_MCP_PORT", &valid_port);
-    if (qEnvironmentVariableIsSet("ZENITHGRID_MCP_PORT") && (!valid_port || port < 0 || port > 65535)) {
-        spdlog::warn("MCP 启动失败: ZENITHGRID_MCP_PORT 必须是 0 到 65535 的整数");
-        return;
-    }
-    auto token = qgetenv("ZENITHGRID_MCP_TOKEN");
-    if (token.isEmpty())
-        token = (QUuid::createUuid().toString(QUuid::Id128) + QUuid::createUuid().toString(QUuid::Id128)).toLatin1();
-    static const QRegularExpression token_pattern(QStringLiteral("\\A[A-Za-z0-9._~+/-]{16,256}=*\\z"));
-    if (token.size() > 256 || !token_pattern.match(QString::fromLatin1(token)).hasMatch()) {
-        spdlog::warn("MCP 启动失败: ZENITHGRID_MCP_TOKEN 必须是 16 到 256 字节的 Bearer 凭据");
-        return;
-    }
-    const int requested_port = valid_port ? port : 8765;
-    try {
-        auto server = std::make_unique<QLocalMcpServer>(*session_, token, [this] { emit mcpFirstModelCreated(); });
-        const int actual_port = server->start(requested_port);
-        if (actual_port < 0) {
-            spdlog::warn("MCP 启动失败: 无法监听 127.0.0.1:{}", requested_port);
-            return;
-        }
-        mcp_url_ = QStringLiteral("http://127.0.0.1:%1/mcp").arg(actual_port);
-        mcp_token_ = std::move(token);
-        mcp_server_ = std::move(server);
-        spdlog::info("MCP 正在监听 {}", mcp_url_.toStdString());
-        emit mcpAvailabilityChanged();
-    } catch (const std::exception& error) {
-        spdlog::warn("MCP 启动失败: {}", error.what());
-    }
-#endif
-}
-
-bool QModelManager::isMcpAvailable() const
-{
-#ifndef __EMSCRIPTEN__
-    return static_cast<bool>(mcp_server_);
-#else
-    return false;
-#endif
-}
-
-void QModelManager::copyMcpConnectionInfo() const
-{
-#ifndef __EMSCRIPTEN__
-    if (!isMcpAvailable())
-        return;
-    const QJsonObject headers { { "Authorization", QStringLiteral("Bearer ") + QString::fromLatin1(mcp_token_) } };
-    const QJsonObject connection { { "url", mcp_url_ }, { "headers", headers } };
-    QGuiApplication::clipboard()->setText(QString::fromUtf8(QJsonDocument(connection).toJson()));
-#endif
 }
 
 #ifdef _WIN32

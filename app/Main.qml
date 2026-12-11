@@ -253,10 +253,6 @@ ApplicationWindow {
 
     Connections {
         target: QModelManager
-        function onMcpFirstModelCreated() {
-            if (App.registry.renderWindow)
-                App.registry.renderWindow.resetCamera()
-        }
         function onModelAdded(id) {
             if (App.registry.renderWindow)
                 App.registry.renderWindow.clearSelection()
@@ -264,6 +260,14 @@ ApplicationWindow {
         function onModelRemoved(id) {
             if (App.registry.renderWindow)
                 App.registry.renderWindow.clearSelection()
+        }
+    }
+
+    Connections {
+        target: QModelManager.pythonRuntime
+        function onMcpFirstModelCreated() {
+            if (App.registry.renderWindow)
+                App.registry.renderWindow.resetCamera()
         }
     }
 

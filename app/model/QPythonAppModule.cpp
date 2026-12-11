@@ -141,6 +141,7 @@ namespace {
     };
 
     std::unique_ptr<TimeoutTable> timeout_table; //> 定时器表（register/shutdown 成对创建销毁）
+    bool mcp_started = false;
 
 } // namespace
 
@@ -183,10 +184,40 @@ void registerAppModule(QObject* owner)
     }
 }
 
+void startMcp(std::function<bool()> is_model_busy, std::function<void()> first_model_created)
+{
+    if (!timeout_table || mcp_started)
+        return;
+    py::gil_scoped_acquire gil;
+    try {
+        auto module = py::module_::import("zenithgrid_mcp");
+        const auto url = module.attr("start")(py::cpp_function(std::move(is_model_busy)),
+            py::cpp_function(std::move(first_model_created))).cast<std::string>();
+        mcp_started = true;
+        spdlog::info("Python MCP 正在启动，地址 {}", url);
+    } catch (const py::error_already_set& error) {
+        spdlog::warn("Python MCP 启动失败: {}", error.what());
+    }
+}
+
+void stopMcp()
+{
+    if (!mcp_started)
+        return;
+    py::gil_scoped_acquire gil;
+    try {
+        py::module_::import("zenithgrid_mcp").attr("stop")();
+        mcp_started = false;
+    } catch (const py::error_already_set& error) {
+        spdlog::error("Python MCP 关停失败: {}", error.what());
+    }
+}
+
 void shutdownAppModule()
 {
     if (!timeout_table)
         return;
+    stopMcp();
     // py::object（脚本回调）析构 decref 须持 GIL，故在守卫内置空
     py::gil_scoped_acquire gil;
     timeout_table.reset();
