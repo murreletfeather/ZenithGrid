@@ -1,8 +1,10 @@
 #ifndef GEOMETRY_ACTOR_SELECT_OP_H
 #define GEOMETRY_ACTOR_SELECT_OP_H
 #include <array>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -58,6 +60,23 @@ public:
         GeomSolidId& out_solid_id, std::vector<IVtk_IdType>& out_face_sub_ids) const;
 
     /**
+     * @brief 解析一个 shapeId 下全部命中子形状所属的 solid（穿透框选用）
+     * @note 单击用 resolvePickedSolid 取首项；框选时同一 shapeId 可能包含多个实体，
+     *       需取全部子形状并按 GeomSolidId 去重。去重在拓扑查询前先按 subId 做一次，
+     *       避免同一拓扑面的多个三角面重复枚举实体面。
+     * @return solid id → 该实体所有面的子形状 id（按 GeomSolidId 去重）
+     */
+    std::map<GeomSolidId, std::vector<IVtk_IdType>> resolvePickedSolids(
+        IVtkTools_ShapePicker* picker, IVtk_IdType shapeId) const;
+
+    /**
+     * @brief 一组子形状 id → 所属实体（去重），纯逻辑便于确定性回归测试
+     * @note 先按 subId 去重，再按 GeomSolidId 归并，保证每个实体只出现一次。
+     */
+    std::map<GeomSolidId, std::vector<IVtk_IdType>> resolveSolidIdsOfSubshapes(
+        const std::set<IVtk_IdType>& sub_ids) const;
+
+    /**
      * @brief 由子形状 id 解析其所属 solid（非穿透框选用，不依赖 picker）
      * @param sub_id 子形状 id——通常是硬件拾取给出的可见面
      * @return 找到所属 solid 时返回 true，并回填 solid id 与其所有面的子形状 id
@@ -75,7 +94,6 @@ public:
      * @note 该数组由 OCC IVtk 写入（IVtkVTK_ShapeData::ARRNAME_SUBSHAPE_IDS），与渲染数据一一对应，因此无需另行建立映射。
      */
     std::optional<IVtk_IdType> subshapeIdOfCell(vtkActor& picked_actor, vtkIdType cell_id);
-    std::optional<IVtk_IdType> subshapeIdOfCell(vtkIdType cell_id);
 
     /**
      * @brief 子形状 id → 几何元素 id（非穿透框选用）

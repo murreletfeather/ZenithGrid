@@ -33,7 +33,6 @@ public:
 
     //! @brief 设置框选是否穿透
     void setPenetrating(bool enabled);
-    bool isPenetrating() const;
     void clearSelection();
     std::unique_ptr<Selection> getSelection();
     void setHighlightVisible(bool visible);

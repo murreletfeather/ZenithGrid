@@ -24,6 +24,9 @@
 #include <vtkPolyDataMapper.h>
 #include <vtkProperty.h>
 
+#include <map>
+#include <set>
+
 static constexpr IVtk_SelectionMode kSelVertex = SM_Vertex;
 static constexpr IVtk_SelectionMode kSelEdge = SM_Edge;
 static constexpr IVtk_SelectionMode kSelFace = SM_Face;
@@ -237,11 +240,6 @@ std::optional<IVtk_IdType> GeometryActorSelectOp::subshapeIdOfCell(vtkActor& pic
     return static_cast<IVtk_IdType>(subshape_ids->GetTuple1(cell_id));
 }
 
-std::optional<IVtk_IdType> GeometryActorSelectOp::subshapeIdOfCell(vtkIdType cell_id)
-{
-    return subshapeIdOfCell(getPolyActor(), cell_id);
-}
-
 std::optional<Index> GeometryActorSelectOp::resolveSubshapeGeomId(IVtk_IdType sub_id, SelectMode mode) const
 {
     if (!geometry_actor_)
@@ -343,6 +341,42 @@ bool GeometryActorSelectOp::resolvePickedSolid(IVtkTools_ShapePicker* picker, IV
 
     return resolveSolidOfSubshapeImpl(geometry_actor_->occ_shape_, *geomIndex, subId,
         out_solid_id, out_face_sub_ids);
+}
+
+std::map<GeomSolidId, std::vector<IVtk_IdType>> GeometryActorSelectOp::resolvePickedSolids(
+    IVtkTools_ShapePicker* picker, IVtk_IdType shapeId) const
+{
+    std::map<GeomSolidId, std::vector<IVtk_IdType>> out;
+    if (!picker || !geometry_actor_)
+        return out;
+
+    const NCollection_List<IVtk_IdType> subs = picker->GetPickedSubShapesIds(shapeId, true);
+    std::set<IVtk_IdType> unique_sub_ids;
+    for (const IVtk_IdType subId : subs)
+        unique_sub_ids.insert(subId);
+    return resolveSolidIdsOfSubshapes(unique_sub_ids);
+}
+
+std::map<GeomSolidId, std::vector<IVtk_IdType>> GeometryActorSelectOp::resolveSolidIdsOfSubshapes(
+    const std::set<IVtk_IdType>& sub_ids) const
+{
+    std::map<GeomSolidId, std::vector<IVtk_IdType>> out;
+    if (!geometry_actor_)
+        return out;
+
+    const GeometrySubshapeIndex* geomIndex = geometry_actor_->geometry_index_;
+    if (!geomIndex)
+        return out;
+
+    for (const IVtk_IdType subId : sub_ids) {
+        GeomSolidId solidId = kInvalidGeomSolidId;
+        std::vector<IVtk_IdType> faceSubIds;
+        if (!resolveSolidOfSubshapeImpl(geometry_actor_->occ_shape_, *geomIndex, subId,
+                solidId, faceSubIds))
+            continue;
+        out.emplace(solidId, std::move(faceSubIds));
+    }
+    return out;
 }
 
 bool GeometryActorSelectOp::resolveSolidOfSubshape(IVtk_IdType sub_id,

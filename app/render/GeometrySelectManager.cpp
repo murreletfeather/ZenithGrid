@@ -209,6 +209,7 @@ void GeometrySelectManager::selectArea(int xmin, int ymin, int xmax, int ymax, S
         unique_shape_ids.insert(shapeId);
 
     std::map<Index, std::map<IVtk_IdType, Index>> picked_by_component;
+    std::map<Index, std::map<GeomSolidId, std::vector<IVtk_IdType>>> solids_by_component;
 
     for (const IVtk_IdType shapeId : unique_shape_ids) {
         auto component_id = op_->getComponentIdByShapeId(shapeId);
@@ -220,11 +221,12 @@ void GeometrySelectManager::selectArea(int xmin, int ymin, int xmax, int ymax, S
             continue;
 
         if (select_mode_ == SelectMode::GeometrySolid) {
-            GeomSolidId solidId = kInvalidGeomSolidId;
-            std::vector<IVtk_IdType> faceSubIds;
-            if (select_op->resolvePickedSolid(picker_.Get(), shapeId, solidId, faceSubIds)) {
-                if (auto* sel = getOrCreateSelector(*component_id))
-                    static_cast<GeometrySolidSelectorHighlight*>(sel)->toggleSolid(solidId, faceSubIds, op);
+            auto solids = select_op->resolvePickedSolids(picker_.Get(), shapeId);
+            auto& dst = solids_by_component[*component_id];
+            for (auto& [solidId, faceSubIds] : solids) {
+                auto [it, inserted] = dst.emplace(solidId, std::move(faceSubIds));
+                (void)inserted;
+                (void)it;
             }
             continue;
         }
@@ -234,6 +236,14 @@ void GeometrySelectManager::selectArea(int xmin, int ymin, int xmax, int ymax, S
             select_op->resolvePickedSubshapes(picker_.Get(), shapeId, select_mode_)) {
             picked.emplace(subId, geomId);
         }
+    }
+
+    for (const auto& [component_id, solids] : solids_by_component) {
+        auto* sel = getOrCreateSelector(component_id);
+        if (!sel)
+            continue;
+        for (const auto& [solidId, faceSubIds] : solids)
+            static_cast<GeometrySolidSelectorHighlight*>(sel)->toggleSolid(solidId, faceSubIds, op);
     }
 
     for (const auto& [component_id, picked] : picked_by_component) {
@@ -262,11 +272,6 @@ void GeometrySelectManager::selectArea(int xmin, int ymin, int xmax, int ymax, S
 void GeometrySelectManager::setPenetrating(bool enabled)
 {
     penetrating_ = enabled;
-}
-
-bool GeometrySelectManager::isPenetrating() const
-{
-    return penetrating_;
 }
 
 void GeometrySelectManager::setSelectMode(SelectMode select_mode)
