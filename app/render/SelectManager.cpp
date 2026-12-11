@@ -109,6 +109,11 @@ void SelectManager::clearSelection()
     geom_->clearSelection();
 }
 
+bool SelectManager::clearMeshElementSelection(Index component_id)
+{
+    return mesh_->clearElementSelection(component_id);
+}
+
 std::unordered_map<Index, std::vector<vtkIdType>> SelectManager::selectedFaceIdsByComponent()
 {
     if (select_mode_ != SelectMode::Face)

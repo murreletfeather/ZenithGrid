@@ -61,6 +61,8 @@ public:
     //! @brief 吸附网格顶点：命中返回组件 id、局部点 id 与世界坐标；未命中返回 std::nullopt
     std::optional<MeshVertexSnap> snapMeshVertex(double posx, double posy);
     void clearSelection();
+    /** @brief 清除指定组件的面或体选择，返回是否清理了对应选择器。 */
+    bool clearElementSelection(Index component_id);
     void setMeshIdQuery(const IMeshIdQuery* id_query);
     std::unique_ptr<Selection> getSelection();
     /**

@@ -248,6 +248,19 @@ void MeshSelectManager::clearSelection()
     this->component_selectors_.clear();
 }
 
+bool MeshSelectManager::clearElementSelection(Index component_id)
+{
+    if (select_mode_ != SelectMode::Face && select_mode_ != SelectMode::Solid)
+        return false;
+    const auto found = component_selectors_.find(component_id);
+    if (found == component_selectors_.end())
+        return false;
+
+    // 清空选择与高亮，保留分区占位，避免后续按容器大小分配时撞上其他组件。
+    found->second->clear();
+    return true;
+}
+
 void MeshSelectManager::setMeshIdQuery(const IMeshIdQuery* id_query)
 {
     id_query_ = id_query;

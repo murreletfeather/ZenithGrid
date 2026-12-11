@@ -787,10 +787,14 @@ void QRenderWindow::applyMeshVisibility(Index component_id, bool visibility)
                 render_selection_revision_ = revision;
                 select_manager_->clearSelection();
             }
+            // 普通关闭只移除目标网格的元素选择，让回传仍包含其他网格的选中项。
+            const bool elements_cleared = !visibility && !output_changed
+                && select_manager_->clearMeshElementSelection(component_id);
             vtk->mesh_actor_manager_->loadMesh(component_id, snapshot, vtk->renderer_);
-            select_manager_->setMeshHighlightVisible(component_id, visibility);
+            if (!elements_cleared)
+                select_manager_->setMeshHighlightVisible(component_id, visibility);
             select_manager_->refreshComponentHighlight();
-            if (output_changed)
+            if (output_changed || elements_cleared)
                 publishSelection();
         });
     }
