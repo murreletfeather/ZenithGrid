@@ -71,6 +71,17 @@ ColumnLayout {
         return model_id < 0 ? "" : QModelManager.query.getModelName(model_id)
     }
 
+    // 入口悬停提示：单项入口补充功能描述，多子功能入口只提示数量（父入口无单一描述）。
+    function entryToolTip(entry) {
+        const items = entry.items || []
+        if (items.length === 0)
+            return entry.title
+        if (items.length > 1)
+            return entry.title + "\n" + qsTr("包含 %1 个子功能").arg(items.length)
+        const description = items[0].description || ""
+        return description.length > 0 ? entry.title + "\n" + description : entry.title
+    }
+
     // 入口不持执行状态；会话按子功能数量直接进入或显示选择器。
     function activateEntry(entry) {
         if (!root.propertyListOpen)
@@ -384,7 +395,7 @@ ColumnLayout {
                                     text: modelData.title
                                     ToolTip.visible: hovered
                                     ToolTip.delay: 500
-                                    ToolTip.text: text
+                                    ToolTip.text: root.entryToolTip(modelData)
                                     checkable: true
                                     autoExclusive: true
                                     checked: !!(App.activeOperation && App.activeOperation.entryId === modelData.id)
