@@ -314,16 +314,15 @@ void FaceSelectorHighlight::select(double posx, double posy,
     vtkHardwarePicker* /*picker*/, vtkActor* picked_actor,
     vtkIdType picked_cell_id, vtkIdType /*picked_point_id*/, SelectOp op)
 {
-    if (!picked_actor || picked_cell_id == -1) {
+    // 单击与框选采用相同的面 actor，避免将边或体的局部下标解释为面。
+    auto* mapper = picked_actor == &select_op_.getFaceActor()
+        ? vtkPolyDataMapper::SafeDownCast(picked_actor->GetMapper()) : nullptr;
+    auto* picked_poly = mapper ? mapper->GetInput() : nullptr;
+    if (!picked_poly || picked_cell_id < 0 || picked_cell_id >= picked_poly->GetNumberOfCells()) {
         if (op == SelectOp::Toggle)
             clear();
         return;
     }
-
-    vtkPolyDataMapper* picked_mapper = vtkPolyDataMapper::SafeDownCast(picked_actor->GetMapper());
-    assert(picked_mapper);
-    vtkPolyData* picked_poly = picked_mapper->GetInput();
-    assert(picked_poly);
 
     std::vector<vtkIdType> picked_faces { picked_cell_id };
     if (spread_options_.enabled) {
@@ -371,9 +370,9 @@ void FaceSelectorHighlight::setupHighlightStyle(vtkActor& actor, vtkMapper& mapp
 
 void FaceSelectorHighlight::selectArea(
     const std::unordered_map<vtkProp*, std::unordered_set<vtkIdType>>& hits,
-    int /*xmin*/, int /*ymin*/, int /*xmax*/, int /*ymax*/, SelectOp op)
+    int /*xmin*/, int /*ymin*/, int /*xmax*/, int /*ymax*/, SelectOp op, vtkPlanes* /*frustum*/)
 {
-    // face actor 的命中即面 render cell id（MeshSelectManager 一次多 actor 拾取、已清空后分发）
+    // face actor 的命中即面 render cell id（MeshSelectManager 一次多 actor 拾取后分发）
     auto it = hits.find(&select_op_.getFaceActor());
     if (it == hits.end())
         return;

@@ -11,8 +11,14 @@ target_include_directories(TestQLogManager PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/
 precess_test_link_libraries(TestQLogManager
     Qt${VTK_QT_VERSION}::Core
     Qt${VTK_QT_VERSION}::Qml
+    Qt${VTK_QT_VERSION}::QuickControls2
+    Qt${VTK_QT_VERSION}::Test
     spdlog::spdlog
 )
+qt_add_resources(TestQLogManager log_ui
+    PREFIX "/log-ui"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/.."
+    FILES ../OutputLog.qml)
 
 # QPythonRuntime 主线程延时回调测试
 # QPythonRuntime 与 precess_app 模块注册均编入 pythonApp 静态库（真/桩按可用性
@@ -65,7 +71,7 @@ precess_test_link_libraries(TestTreeModel modelQml Session Qt6::Core Qt6::Qml)
 precess_add_test(TestUndoQml TestUndoQml.cpp ../TreeModel.cpp ../TreeModel.h)
 set_target_properties(TestUndoQml PROPERTIES AUTOMOC ON)
 target_include_directories(TestUndoQml PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
-precess_test_link_libraries(TestUndoQml modelQml modelQmlplugin SystemQmlplugin renderQmlplugin renderQml vtkPart Qt6::QuickControls2)
+precess_test_link_libraries(TestUndoQml modelQml modelQmlplugin SystemQmlplugin renderQmlplugin renderQml vtkPart dock Qt6::QuickControls2)
 qt_add_resources(TestUndoQml undo_ui
     PREFIX "/undo-ui"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/.."
@@ -109,7 +115,7 @@ qt_add_resources(TestThemeWindowPalette theme_window
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/.."
     FILES ../Main.qml)
 
-# 加载实际工具栏，覆盖通用父入口和旧算法列表入口。
+# 加载实际工具栏，覆盖通用父入口和文件入口。
 precess_add_test(TestToolbarNavigation TestToolbarNavigation.cpp)
 precess_test_link_libraries(TestToolbarNavigation modelQml modelQmlplugin SystemQmlplugin renderQmlplugin renderQml Qt6::QuickControls2 Qt6::Svg)
 target_compile_definitions(TestToolbarNavigation PRIVATE
@@ -214,3 +220,16 @@ qt_add_resources(TestWallpaperBackground wallpaper_background
     PREFIX "/wallpaper-bg"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/.."
     FILES ../WallpaperBackground.qml)
+
+if(WIN32)
+    # 在 Windows 验证标题栏刷新不会隐式创建或重建平台窗口。
+    precess_add_test(TestNativeTitleBar
+        TestNativeTitleBar.cpp
+        ../QNativeTitleBar.h
+        ../QNativeTitleBar.cpp
+    )
+    set_target_properties(TestNativeTitleBar PROPERTIES AUTOMOC ON)
+    target_include_directories(TestNativeTitleBar PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
+    precess_test_link_libraries(TestNativeTitleBar Qt6::Gui)
+    target_link_libraries(TestNativeTitleBar PRIVATE dwmapi)
+endif()

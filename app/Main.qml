@@ -20,8 +20,6 @@ import PreCess.Docking as Docking
 import app.model
 import app.core
 import app.model.systems
-import app.model.systems.io
-import app.model.systems.algo
 
 import app.render
 
@@ -32,6 +30,9 @@ ApplicationWindow {
     visibility: Window.Maximized
     title: qsTr("ZenithGrid")
     color: Theme.windowBackground
+    // 窗口原生标题栏沿用主题色；原生平台适配在宿主层处理。
+    readonly property color nativeTitleBarBackground: Theme.windowBackground
+    readonly property color nativeTitleBarTextColor: Theme.textPrimary
     flags: Qt.platform.os === "wasm" ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
 
     // 范围偏好由窗口会话持有，编辑器和停靠面板重建不影响参数。
@@ -88,7 +89,7 @@ ApplicationWindow {
         }
     }
 
-    // 冻结任务忙碌态（聚合位经共享任务状态源单点暴露）：算法执行 ∨ 功能冻结任务——
+    // 冻结任务忙碌态经共享任务状态源统一暴露——
     // 忙碌遮罩、快捷键与工具栏禁用据此驱动；自由任务不置位（不打断用户操作）
     readonly property bool frozenBusy: QModelManager.taskStatus.frozenBusy
     // 操作状态由窗口持有，侧栏隐藏或重建不会结束当前操作。
@@ -241,6 +242,17 @@ ApplicationWindow {
         onActivated: QModelManager.undoStack.redo()
     }
 
+    // 全局左键按下：点击对象树外部时清空行选择（活动组件保持不变）。
+    Connections {
+        target: Docking.GlobalInput
+
+        function onLeftPressed(globalPos) {
+            const tree = App.registry.objectTree
+            if (tree)
+                tree.handleGlobalLeftPress(globalPos.x, globalPos.y)
+        }
+    }
+
     Connections {
         target: App.selection
         function onActiveModelIdChanged() {
@@ -309,6 +321,7 @@ ApplicationWindow {
             title: "属性渲染"
             AttributeRenderPanel {
                 anchors.fill: parent
+                onShowRequested: attributeRenderDock.showPanel(true)
             }
         }
 
@@ -420,19 +433,6 @@ ApplicationWindow {
         QModelManager.featureSystem.setActiveModel(App.selection.activeModelId)
         QModelManager.featureSystem.setActiveComponent(App.selection.activeComponentId)
 
-        Qt.callLater(function() {
-            let imported = false
-            for (let i = 0; i < commandLineArgs.length; ++i) {
-                let ok = QModelManager.ioSystem.read("All files", commandLineArgs[i], [])
-                if (!ok) {
-                    console.exception("启动打开失败: " + commandLineArgs[i]);
-                } else {
-                    imported = true
-                }
-            }
-            // 导入通知先排队加载 Actor，再重置相机；视口创建时的重置早于启动导入。
-            if (imported && App.registry.renderWindow)
-                App.registry.renderWindow.resetCamera()
-        })
+        Qt.callLater(() => toolbar.importPaths(startupFilePaths))
     }
 }

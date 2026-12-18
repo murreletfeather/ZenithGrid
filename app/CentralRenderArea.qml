@@ -15,39 +15,6 @@ Page {
     property bool faceSelectByAngle: false
     property real faceSelectAngle: 30.0
 
-    // 标记由功能自动开启的属性渲染，避免影响用户手动打开的属性渲染面板。
-    property bool featureAttributeRenderingActive: false
-    property int featureAttributeRenderingComponentId: -1
-
-    // 结束当前功能自动开启的属性渲染，不影响用户手动控制的属性渲染面板。
-    function cancelFeatureAttributeRendering() {
-        if (!featureAttributeRenderingActive)
-            return
-        if (featureAttributeRenderingComponentId >= 0 && App.registry.scalarRanges)
-            App.registry.scalarRanges.cancel(featureAttributeRenderingComponentId)
-        featureAttributeRenderingActive = false
-        featureAttributeRenderingComponentId = -1
-    }
-
-    Connections {
-        target: App
-        function onActiveOperationChanged() {
-            root.cancelFeatureAttributeRendering()
-        }
-    }
-
-    Connections {
-        target: QModelManager.featureSystem
-        function onScalarAttributeDisplayRequested(componentId, attributeName) {
-            root.featureAttributeRenderingActive = true
-            root.featureAttributeRenderingComponentId = componentId
-            // 自动显示与面板共用参数偏好；窗口仅接收最终配置。
-            let ranges = App.registry.scalarRanges
-            if (ranges)
-                ranges.showAttribute(componentId, attributeName)
-        }
-    }
-
     footer: ToolBar {
         id: toolbar
         // 保留最小高度，并随字体和控件隐式高度增长，避免文字被裁切。
@@ -718,6 +685,7 @@ Page {
             anchors.margins: 1
             query: QModelManager.query
             selectionRevision: App.selection.selectionRevision
+            darkBackground: Theme.dark
 
             onSelectedChanged: {
                 // 非参数选择期间的视口刷新、清空只影响高亮，不回写操作参数。
@@ -731,6 +699,7 @@ Page {
 
             Component.onCompleted: {
                 myItem.setFaceSelectionByAngle(root.faceSelectByAngle, root.faceSelectAngle)
+                myItem.setPenetrating(App.selection.penetrating)
             }
 
             Connections {
@@ -763,6 +732,7 @@ Page {
                         myItem.clearSelection()
                 }
                 function onSelectModeChanged() { myItem.setSelectMode(App.selection.selectMode) }
+                function onPenetratingChanged() { myItem.setPenetrating(App.selection.penetrating) }
                 function onSelectionInvalidated() {
                     myItem.clearSelection()
                 }
@@ -805,14 +775,18 @@ Page {
             property var pickedIds: []
             // 面和组件共用所选对象操作；空选择时显示全局显隐操作。
             property bool faceMode: App.selection.selectMode === "Face"
+            property bool solidMode: App.selection.selectMode === "Solid"
             property bool hasFacePicks: false
-            property bool hasPicks: faceMode ? hasFacePicks : pickedIds.length > 0
+            property bool hasSolidPicks: false
+            // 面和体的选择集类型不是 Component，getAsComponentIds 对其返回空，须用 size() 判断。
+            property bool hasPicks: faceMode ? hasFacePicks : solidMode ? hasSolidPicks : pickedIds.length > 0
 
             // 根据选择快照刷新菜单，确保弹出前完成所选对象判断。
             function refreshSelection(sel) {
                 pickedIds = sel ? sel.getAsComponentIds() : []
-                // 选择模式已标识选面；Element 的继承枚举未导出到 QML，不能用于比较。
+                // 选择模式已标识选面/选体；Element 的继承枚举未导出到 QML，不能用于比较。
                 hasFacePicks = faceMode && !!sel && sel.size() > 0
+                hasSolidPicks = solidMode && !!sel && sel.size() > 0
             }
 
             onAboutToShow: refreshSelection(myItem.selectedIDs)
@@ -840,10 +814,10 @@ Page {
                 onTriggered: {
                     if (viewportMenu.faceMode)
                         myItem.hideSelectedFaces()
-                    else {
-                        for (let i = 0; i < viewportMenu.pickedIds.length; i++)
-                            App.registry.objectTree.hideNode(viewportMenu.pickedIds[i], 1)
-                    }
+                    else if (viewportMenu.solidMode)
+                        myItem.hideSelectedSolids()
+                    else
+                        App.registry.objectTree.setComponentsVisible(viewportMenu.pickedIds, false)
                 }
             }
 
@@ -853,6 +827,8 @@ Page {
                 onTriggered: {
                     if (viewportMenu.faceMode)
                         myItem.isolateSelectedFaces()
+                    else if (viewportMenu.solidMode)
+                        myItem.isolateSelectedSolids()
                     else if (viewportMenu.pickedIds.length > 0)
                         App.registry.objectTree.isolateSelection(viewportMenu.pickedIds)
                 }
@@ -860,14 +836,12 @@ Page {
 
             StyledMenuItem {
                 text: "显示"
-                shown: viewportMenu.hasPicks
+                shown: viewportMenu.hasPicks && !viewportMenu.solidMode
                 onTriggered: {
                     if (viewportMenu.faceMode)
                         myItem.showSelectedFaces()
-                    else {
-                        for (let i = 0; i < viewportMenu.pickedIds.length; i++)
-                            App.registry.objectTree.showNode(viewportMenu.pickedIds[i], 1)
-                    }
+                    else
+                        App.registry.objectTree.setComponentsVisible(viewportMenu.pickedIds, true)
                 }
             }
 
@@ -883,12 +857,6 @@ Page {
                 text: "全部显示"
                 shown: !viewportMenu.hasPicks
                 onTriggered: App.registry.objectTree.showAllNodes()
-            }
-
-            StyledMenuItem {
-                text: "反转显示"
-                shown: true
-                onTriggered: App.registry.objectTree.reverseDisplayed()
             }
         }
     }

@@ -3,16 +3,22 @@
 #include "MeshAreaPick.h"
 #include "Selection.h"
 #include "SelectorHighlight.h"
+#include <spdlog/spdlog.h>
 #include <vtkActor.h>
+#include <vtkCellData.h>
 #include <vtkCompositePolyDataMapper.h>
 #include <vtkDataObject.h>
 #include <vtkDataSet.h>
 #include <vtkHardwarePicker.h>
 #include <vtkIdTypeArray.h>
+#include <vtkMatrix4x4.h>
 #include <vtkPartitionedDataSet.h>
 #include <vtkPointData.h>
+#include <vtkPoints.h>
 #include <vtkPointPicker.h>
+#include <vtkPolyData.h>
 #include <vtkRenderer.h>
+#include <vtkUnstructuredGrid.h>
 
 MeshSelectManager::MeshSelectManager(vtkRenderer& renderer, vtkActor& highlight_actor, MeshActorManagerSelectOp& op)
     : op_(&op)
@@ -91,7 +97,46 @@ void MeshSelectManager::selectArea(int xmin, int ymin, int xmax, int ymax, Selec
     if (this->select_mode_ == SelectMode::None)
         return;
 
-    // 收集可见组件的源 actor（按模式；隐藏组件不渲染 → 一次拾取不会命中它）
+    // 一次拖框的屏幕矩形只在此处记录；求交函数只接收目标 actor 与视锥。
+    spdlog::debug("[MeshArea] selectArea rect=({},{},{},{}) penetrating={}",
+        xmin, ymin, xmax, ymax, penetrating_);
+
+    // 穿透路径一次拖框只构造一次视锥（面/边/体共用）；非穿透不建。
+    const bool point_or_solid = select_mode_ == SelectMode::Vertex
+        || select_mode_ == SelectMode::Solid;
+    if (penetrating_ && point_or_solid) {
+        auto frustum = area_pick::buildSelectionFrustum(renderer_, xmin, ymin, xmax, ymax);
+        if (!frustum)
+            return;
+        pickComponentsInPlace(frustum, op);
+        return;
+    }
+
+    vtkSmartPointer<vtkPlanes> frustum;
+    if (penetrating_) {
+        frustum = area_pick::buildSelectionFrustum(renderer_, xmin, ymin, xmax, ymax);
+        if (!frustum)
+            return;
+    }
+    auto hits = pickActorsInBatch(frustum, xmin, ymin, xmax, ymax);
+    if (hits.empty())
+        return;
+    for (Index comp_id : op_->getAllComponentIds()) {
+        auto select_op = op_->getSelectOp(comp_id);
+        if (!select_op || !select_op->isVisible())
+            continue;
+        auto* sel = getOrCreateSelector(comp_id);
+        if (!sel)
+            continue;
+        // 穿透边：视锥作为当次调用参数传入。
+        sel->selectArea(hits, xmin, ymin, xmax, ymax, op, frustum.Get());
+    }
+}
+
+std::unordered_map<vtkProp*, std::unordered_set<vtkIdType>> MeshSelectManager::pickActorsInBatch(
+    vtkPlanes* frustum, int xmin, int ymin, int xmax, int ymax)
+{
+    // 所有可见组件的候选 actor 放进同一次拾取，保持组件间深度遮挡。
     std::vector<vtkActor*> targets;
     auto add_if_actor = [&](vtkProp* prop) {
         if (auto* actor = vtkActor::SafeDownCast(prop))
@@ -101,35 +146,80 @@ void MeshSelectManager::selectArea(int xmin, int ymin, int xmax, int ymax, Selec
         auto select_op = op_->getSelectOp(comp_id);
         if (!select_op || !select_op->isVisible())
             continue;
-        switch (select_mode_) {
-        case SelectMode::Face:
+        if (!penetrating_) {
+            switch (select_mode_) {
+            case SelectMode::Face:
+                add_if_actor(&select_op->getFaceActor());
+                break;
+            case SelectMode::Solid:
+                add_if_actor(&select_op->getSolidActor());
+                break;
+            case SelectMode::Edge:
+            case SelectMode::Vertex:
+                add_if_actor(&select_op->getFaceActor());
+                add_if_actor(&select_op->getEdgeActor());
+                add_if_actor(&select_op->getSolidActor());
+                break;
+            default:
+                break;
+            }
+        } else {
+            // 穿透面/边：只用显式面/独立边 actor，不带 solid actor（含内部线框）。
             add_if_actor(&select_op->getFaceActor());
-            break;
-        case SelectMode::Solid:
-            add_if_actor(&select_op->getSolidActor());
-            break;
-        case SelectMode::Edge:
-        case SelectMode::Vertex:
-            add_if_actor(&select_op->getFaceActor());
-            add_if_actor(&select_op->getEdgeActor());
-            add_if_actor(&select_op->getSolidActor());
-            break;
-        default:
-            break;
+            if (select_mode_ == SelectMode::Edge)
+                add_if_actor(&select_op->getEdgeActor());
         }
     }
     if (targets.empty())
-        return;
+        return {};
 
-    // 一次 HardwareSelector 拾取全部目标 actor，按 actor(PROP) 分组
-    auto hits = area_pick::executeAreaPicks(renderer_, targets,
-        xmin, ymin, xmax, ymax, vtkDataObject::FIELD_ASSOCIATION_CELLS);
+    return penetrating_
+        ? area_pick::executePenetratingAreaPicks(targets, frustum)
+        : area_pick::executeAreaPicks(renderer_, targets,
+            xmin, ymin, xmax, ymax, vtkDataObject::FIELD_ASSOCIATION_CELLS);
+}
 
-    // 分发到各组件 selector（已清空 → 命中即该组件新选择；无命中时其 selectArea 内部直接返回）
+void MeshSelectManager::pickComponentsInPlace(vtkPlanes* frustum, SelectOp op)
+{
+    // 穿透点/体：不依赖 actor，逐组件查公共点表或裁剪体网格，查完即分发。
+    // 点/体用组件（solid actor）的变换矩阵。
     for (Index comp_id : op_->getAllComponentIds()) {
-        if (auto* sel = getOrCreateSelector(comp_id))
-            sel->selectArea(hits, xmin, ymin, xmax, ymax, op);
+        auto select_op = op_->getSelectOp(comp_id);
+        if (!select_op || !select_op->isVisible())
+            continue;
+
+        auto* solid_actor = vtkActor::SafeDownCast(&select_op->getSolidActor());
+        vtkMatrix4x4* component_matrix = solid_actor ? solid_actor->GetMatrix() : nullptr;
+        if (select_mode_ == SelectMode::Vertex) {
+            // 先求交，有命中才创建选择器/VTK 过滤器，避免初次空框无谓 Update() 与登记高亮分区。
+            auto* points = select_op->getPoints();
+            auto ids = area_pick::penetratingPickPoints(
+                frustum, points, select_op->getSelectablePoints(), component_matrix);
+            if (ids.empty())
+                continue;
+            auto* sel = getOrCreateSelector(comp_id);
+            auto* vsel = sel ? dynamic_cast<VertexSelectorHighlight*>(sel) : nullptr;
+            if (vsel)
+                vsel->selectPenetratingPoints(ids, op);
+        } else if (select_mode_ == SelectMode::Solid) {
+            auto* vol = select_op->getClippedSolidData();
+            if (!vol)
+                continue;
+            // MeshAreaPick 返回输入下标；体选择器再用该网格的 vtkOriginalCellIds 还原原始体 id。
+            auto ids = area_pick::penetratingPickCells(frustum, vol, component_matrix);
+            if (ids.empty())
+                continue;
+            auto* sel = getOrCreateSelector(comp_id);
+            auto* ssel = sel ? dynamic_cast<SolidSelectorHighlight*>(sel) : nullptr;
+            if (ssel)
+                ssel->selectPenetratingSolids(vol, ids, op);
+        }
     }
+}
+
+void MeshSelectManager::setPenetrating(bool enabled)
+{
+    penetrating_ = enabled;
 }
 
 void MeshSelectManager::setSelectMode(SelectMode select_mode)
@@ -156,6 +246,19 @@ void MeshSelectManager::setFaceSelectionByAngle(bool enabled, double angle_deg)
 void MeshSelectManager::clearSelection()
 {
     this->component_selectors_.clear();
+}
+
+bool MeshSelectManager::clearElementSelection(Index component_id)
+{
+    if (select_mode_ != SelectMode::Face && select_mode_ != SelectMode::Solid)
+        return false;
+    const auto found = component_selectors_.find(component_id);
+    if (found == component_selectors_.end())
+        return false;
+
+    // 清空选择与高亮，保留分区占位，避免后续按容器大小分配时撞上其他组件。
+    found->second->clear();
+    return true;
 }
 
 void MeshSelectManager::setMeshIdQuery(const IMeshIdQuery* id_query)
@@ -230,6 +333,29 @@ std::unordered_map<Index, std::vector<vtkIdType>> MeshSelectManager::selectedFac
         face_ids.reserve(selection.ids.size());
         for (Index id : selection.ids)
             face_ids.push_back(static_cast<vtkIdType>(id));
+    }
+    return result;
+}
+
+std::unordered_map<Index, std::vector<vtkIdType>> MeshSelectManager::selectedSolidsByComponent()
+{
+    std::unordered_map<Index, std::vector<vtkIdType>> result;
+    if (select_mode_ != SelectMode::Solid)
+        return result;
+
+    for (auto& [comp_id, selector] : component_selectors_) {
+        auto* solid_selector = dynamic_cast<SolidSelectorHighlight*>(selector.get());
+        if (!solid_selector)
+            continue;
+
+        SelectionVtk selection = solid_selector->get();
+        if (selection.ids.empty())
+            continue;
+
+        auto& solid_ids = result[comp_id];
+        solid_ids.reserve(selection.ids.size());
+        for (Index id : selection.ids)
+            solid_ids.push_back(static_cast<vtkIdType>(id));
     }
     return result;
 }

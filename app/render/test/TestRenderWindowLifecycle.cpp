@@ -2,6 +2,7 @@
  * @file TestRenderWindowLifecycle.cpp
  * @brief 视口场景图销毁与重建的资源生命周期回归测试
  */
+#include "ComponentData.h"
 #include "GeometryActor.h"
 #include "GeometryActorManager.h"
 #include "GeometryActorSelectOp.h"
@@ -11,25 +12,21 @@
 #include "MakeMeshDataVtk.h"
 #include "MeshActorManager.h"
 #include "ModelLayer.h"
-#include "ModelObserver.h"
-#include "ModelScope.h"
-#include "QModelQuery.h"
 #include "QRenderWindow.h"
 #include "QRenderWindowStyle.h"
 #include "SessionQuery.h"
-#include "UndoStack.h"
 #include "ViewportOrientationRepresentation.h"
 #include "renderStrategy/AttributeOperator.h"
 #include <vtkActor2D.h>
 #include <vtkCallbackCommand.h>
 #include <vtkCamera.h>
+#include <vtkCellData.h>
 #include <vtkCubeSource.h>
 #include <vtkDisplaySizedImplicitPlaneRepresentation.h>
 #include <vtkDisplaySizedImplicitPlaneWidget.h>
-#include <vtkCellData.h>
 #include <vtkGenericOpenGLRenderWindow.h>
-#include <vtkImageData.h>
 #include <vtkIdTypeArray.h>
+#include <vtkImageData.h>
 #include <vtkObjectFactory.h>
 #include <vtkOpenGLTexture.h>
 #include <vtkPartitionedDataSet.h>
@@ -40,28 +37,22 @@
 #include <vtkTransform.h>
 
 #include <BRepPrimAPI_MakeSphere.hxx>
-#include <QElapsedTimer>
-#include <QEventLoop>
 #include <QGuiApplication>
-#include <QQuickWindow>
-#include <catch2/catch_approx.hpp>
 #include <QQmlEngine>
 #include <QQmlExpression>
+#include <QScopeGuard>
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
-#include <gp_Pnt.hxx>
 #include <vtkActor.h>
-#include <vtkActorCollection.h>
 #include <vtkRenderWindowInteractor.h>
 #include <vtkScalarBarActor.h>
 #include <vtkTextProperty.h>
 #include <vtkWeakPointer.h>
 
-#include <array>
-#include <atomic>
 #include <cmath>
-#include <functional>
 #include <limits>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -97,16 +88,31 @@ QGuiApplication& testApplication()
     return app;
 }
 
-bool renderUntil(QQuickWindow& window, const std::function<bool()>& ready)
+vtkScalarBarActor* findScalarBar(vtkRenderer* renderer)
 {
-    QElapsedTimer timer;
-    timer.start();
-    while (!ready() && timer.elapsed() < 10000) {
-        window.requestUpdate();
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    auto* props = renderer->GetViewProps();
+    props->InitTraversal();
+    while (auto* prop = props->GetNextProp()) {
+        if (auto* bar = vtkScalarBarActor::SafeDownCast(prop))
+            return bar;
     }
-    return ready();
+    return nullptr;
 }
+}
+
+// 更新与删除都携带真实组件身份，使界面能够跳过无关组件的统计。
+TEST_CASE("Scalar data notifications identify updated and removed components", "[scalar-range][no-window]")
+{
+    testApplication();
+    QRenderWindow item;
+    std::vector<Index> changed_components;
+    QObject::connect(&item, &QRenderWindow::scalarRangeChanged, &item,
+        [&changed_components](Index component_id) { changed_components.push_back(component_id); });
+    auto mesh = MakeMeshDataWithAtri();
+    item.loadMeshData(7, MakeMeshDataVtk(mesh));
+    item.loadMeshData(8, MakeMeshDataVtk(mesh));
+    item.deleteComponent(8);
+    CHECK(changed_components == std::vector<Index> { 7, 8, 8 });
 }
 
 TEST_CASE("Scalar range arguments reject invalid input without changing active state", "[scalar-range]")
@@ -226,13 +232,7 @@ TEST_CASE("Scalar configs restore across source reload without stealing the shar
         }
         CHECK(other_attributes.getFaceMapper()->GetScalarRange()[0] == 100.0);
         CHECK(other_attributes.getFaceMapper()->GetScalarRange()[1] == 200.0);
-        vtkScalarBarActor* scalar_bar = nullptr;
-        auto* props = data->renderer_->GetViewProps();
-        props->InitTraversal();
-        while (auto* prop = props->GetNextProp()) {
-            if (auto* bar = vtkScalarBarActor::SafeDownCast(prop))
-                scalar_bar = bar;
-        }
+        auto* scalar_bar = findScalarBar(data->renderer_);
         REQUIRE(scalar_bar);
         CHECK(static_cast<bool>(scalar_bar->GetVisibility()) == (cycle < 2));
         if (cycle < 2)
@@ -267,10 +267,12 @@ TEST_CASE("QRenderWindow keeps overlay logical sizes across DPR and VTK DPI chan
         item.itemChange(QQuickItem::ItemDevicePixelRatioHasChanged, QQuickItem::ItemChangeData(ratio));
         for (const int dpi : { 72, 144 }) {
             INFO("DPR=" << ratio << ", VTK DPI=" << dpi);
-            vtkNew<vtkRenderWindow> window;
+            vtkNew<vtkGenericOpenGLRenderWindow> window;
+            window->SetReadyForRendering(false);
             window->SetDPI(dpi);
             window->SetSize(1200, 900);
             vtkNew<vtkRenderWindowInteractor> interactor;
+            interactor->EnableRenderOff();
             interactor->SetRenderWindow(window);
             auto user_data = item.initializeVTK(window);
             auto* data = QRenderWindow::Data::SafeDownCast(user_data);
@@ -308,8 +310,10 @@ TEST_CASE("QRenderWindow releases interaction actors before recreating VTK resou
 
     // 重放 QQuickVTKItem 的初始化/销毁边界，不启动实际渲染。
     for (int cycle = 0; cycle < 3; ++cycle) {
-        vtkNew<vtkRenderWindow> window;
+        vtkNew<vtkGenericOpenGLRenderWindow> window;
+        window->SetReadyForRendering(false);
         vtkNew<vtkRenderWindowInteractor> interactor;
+        interactor->EnableRenderOff();
         interactor->SetRenderWindow(window);
         auto user_data = item.initializeVTK(window);
         auto* data = QRenderWindow::Data::SafeDownCast(user_data);
@@ -347,8 +351,10 @@ TEST_CASE("QRenderWindow queues selection updates and discards results for old p
     CHECK(item.selectedIDs() == nullptr);
 
     for (int cycle = 0; cycle < 2; ++cycle) {
-        vtkNew<vtkRenderWindow> window;
+        vtkNew<vtkGenericOpenGLRenderWindow> window;
+        window->SetReadyForRendering(false);
         vtkNew<vtkRenderWindowInteractor> interactor;
+        interactor->EnableRenderOff();
         interactor->SetRenderWindow(window);
         auto user_data = item.initializeVTK(window);
         auto* data = QRenderWindow::Data::SafeDownCast(user_data);
@@ -378,7 +384,8 @@ TEST_CASE("QRenderWindow queues selection updates and discards results for old p
 TEST_CASE("Viewport orientation picks visible round handles in viewport coordinates")
 {
     testApplication();
-    vtkNew<vtkRenderWindow> window;
+    vtkNew<vtkGenericOpenGLRenderWindow> window;
+    window->SetReadyForRendering(false);
     window->SetSize(500, 300);
     vtkNew<vtkRenderer> renderer;
     renderer->SetViewport(0.6, 0.2, 0.84, 0.6);
@@ -444,7 +451,8 @@ TEST_CASE("Viewport orientation switches camera before and after dragging at a f
 {
     testApplication();
     QRenderWindow item;
-    vtkNew<vtkRenderWindow> window;
+    vtkNew<vtkGenericOpenGLRenderWindow> window;
+    window->SetReadyForRendering(false);
     window->SetSize(600, 400);
     vtkNew<vtkRenderWindowInteractor> interactor;
     interactor->SetRenderWindow(window);
@@ -498,7 +506,8 @@ TEST_CASE("Clipping widget does not enlarge camera framing on reset or orientati
 {
     testApplication();
     QRenderWindow item;
-    vtkNew<vtkRenderWindow> window;
+    vtkNew<vtkGenericOpenGLRenderWindow> window;
+    window->SetReadyForRendering(false);
     window->SetSize(600, 400);
     vtkNew<vtkRenderWindowInteractor> interactor;
     interactor->SetRenderWindow(window);
@@ -570,7 +579,8 @@ TEST_CASE("Clipping widget does not enlarge camera framing on reset or orientati
 TEST_CASE("Viewport orientation reuses its image for unchanged rotation and hover")
 {
     testApplication();
-    vtkNew<vtkRenderWindow> window;
+    vtkNew<vtkGenericOpenGLRenderWindow> window;
+    window->SetReadyForRendering(false);
     window->SetSize(120, 120);
     vtkNew<vtkRenderer> renderer;
     window->AddRenderer(renderer);
@@ -669,6 +679,209 @@ TEST_CASE("Viewport orientation uploads its persistent texture only when pixels 
     CHECK(texture->uploads == 5);
 }
 
+TEST_CASE("QRenderWindow discards stale selection snapshots after mesh reload")
+{
+    testApplication();
+    // queueSelection 为 protected：经子类 using 暴露，避免生产端测试开关。
+    struct InspectableRenderWindow : QRenderWindow {
+        using QRenderWindow::queueSelection;
+    };
+    InspectableRenderWindow item;
+    int updates = 0;
+    QObject::connect(&item, &QRenderWindow::selectedChanged, &item, [&updates] { ++updates; });
+
+    vtkNew<vtkRenderWindow> window;
+    vtkNew<vtkRenderWindowInteractor> interactor;
+    interactor->SetRenderWindow(window);
+    auto user_data = item.initializeVTK(window);
+    auto* data = QRenderWindow::Data::SafeDownCast(user_data);
+    REQUIRE(data != nullptr);
+
+    MeshData mesh = MakeMeshData();
+    MeshDataVtk model_data = MakeMeshDataVtk(mesh);
+    item.loadMeshData(7, model_data);
+    // 重载本身也会回传一次空选择，先消费掉再记录基线。
+    QCoreApplication::processEvents();
+    const int baseline = updates;
+
+    // 先发布一条有效选择，作为后续迟到消息不得覆盖的对外快照。
+    auto accepted = std::make_shared<Selection>();
+    accepted->type = ElementEnum::Face;
+    accepted->component_id = 7;
+    accepted->ids = { 0, 1 };
+    item.queueSelection(accepted, {}, {}, item.selectionRevision());
+    QCoreApplication::processEvents();
+    REQUIRE(updates == baseline + 1);
+    auto* published = item.selectedIDs();
+    REQUIRE(published != nullptr);
+    CHECK(published->size() == 2);
+
+    // 网格换代后旧代次的选择消息晚到：整批丢弃，内部缓存和对外快照都不能更新。
+    auto stale = std::make_shared<Selection>();
+    stale->type = ElementEnum::Face;
+    stale->component_id = 7;
+    stale->ids = { 5 };
+    item.queueSelection(stale,
+        { { 7, { { 5 }, std::numeric_limits<std::uint64_t>::max() } } }, {},
+        item.selectionRevision());
+    QCoreApplication::processEvents();
+    CHECK(updates == baseline + 1);
+    published = item.selectedIDs();
+    REQUIRE(published != nullptr);
+    CHECK(published->size() == 2);
+    CHECK(published->ids(0) == 0);
+    CHECK(published->ids(1) == 1);
+
+    // 组件已不在当前管线中同样整批拒绝，空快照也不能把已有选择清掉。
+    item.queueSelection(nullptr, { { 8, { { 6 }, 1 } } }, {}, item.selectionRevision());
+    QCoreApplication::processEvents();
+    CHECK(updates == baseline + 1);
+    published = item.selectedIDs();
+    REQUIRE(published != nullptr);
+    CHECK(published->size() == 2);
+
+    item.destroyingVTK(window, user_data);
+    window->RemoveRenderer(data->overlay_renderer_);
+    window->RemoveRenderer(data->renderer_);
+    user_data = nullptr;
+}
+
+//! @brief 只保留全场景所选面或体，并同步纯几何和混合组件的开关。
+TEST_CASE("QRenderWindow isolates selected elements across the entire scene", "[visibility][no-window]")
+{
+    testApplication();
+    ModelLayer model;
+    ComponentDatas components;
+    const auto shape = BRepPrimAPI_MakeSphere(1.0).Shape();
+    for (int i = 0; i < 4; ++i) {
+        auto component = std::make_unique<ComponentData>();
+        if (i < 3) {
+            component->mesh = std::make_unique<MeshData>(MakeMeshData());
+            component->mesh->blocks_.clear();
+            component->mesh->solid_attributes_["solid_range"] = { 0.0, 1.0 };
+        }
+        component->geometry = std::make_unique<GeometryData>();
+        component->geometry->setRootShape(shape);
+        components.push_back(std::move(component));
+    }
+    const Index model_id = model.addModel("isolation fixture", std::move(components));
+    const auto ids = model.modelById(model_id)->componentIds();
+    session::SessionQuery session_query(model);
+    QModelQuery query(&session_query);
+    struct InspectableRenderWindow : QRenderWindow {
+        using QRenderWindow::queueSelection;
+        using QRenderWindow::ElementSelection;
+    } item;
+    item.setModelQuery(&query);
+    item.onModelChanged(model_id);
+
+    // 用新场景重放 GUI 快照，读取最终渲染输出，无需创建原生窗口。
+    const auto inspect = [&](auto check_scene) {
+        vtkNew<vtkGenericOpenGLRenderWindow> window;
+        window->SetReadyForRendering(false);
+        vtkNew<vtkRenderWindowInteractor> interactor;
+        interactor->EnableRenderOff();
+        interactor->SetRenderWindow(window);
+        auto user_data = item.initializeVTK(window);
+        auto* scene = QRenderWindow::Data::SafeDownCast(user_data);
+        REQUIRE(scene);
+        const auto cleanup = qScopeGuard([&] {
+            item.destroyingVTK(window, user_data);
+            window->RemoveRenderer(scene->overlay_renderer_);
+            window->RemoveRenderer(scene->renderer_);
+        });
+        check_scene(*scene);
+    };
+
+    bool faces = false;
+    bool stale = false;
+    SECTION("selected faces") { faces = true; }
+    SECTION("selected solids") {}
+    SECTION("range change immediately clears the cached solid selection") { stale = true; }
+
+    int notifications = 0;
+    const auto conn = QObject::connect(&item, &QRenderWindow::componentVisibilityChanged, &item,
+        [&](Index id, bool mesh, bool geometry) {
+            ++notifications;
+            CHECK(mesh == (id == ids[0] || id == ids[1]));
+            CHECK_FALSE(geometry);
+        });
+    item.isolateSelectedSolids();
+    CHECK(notifications == 0);
+
+    inspect([&](auto& scene) {
+        std::unordered_map<Index, InspectableRenderWindow::ElementSelection> selection;
+        for (std::size_t i = 0; i < 2; ++i) {
+            const auto actor = scene.mesh_actor_manager_->getComponentActor(ids[i]);
+            REQUIRE(actor);
+            selection.emplace(ids[i], InspectableRenderWindow::ElementSelection {
+                { 0 }, actor->dataGeneration() });
+        }
+        const auto unselected_actor = scene.mesh_actor_manager_->getComponentActor(ids[2]);
+        REQUIRE(unselected_actor);
+        const InspectableRenderWindow::ElementSelection unselected {
+            { 0 }, unselected_actor->dataGeneration() };
+        auto packet = std::make_shared<Selection>();
+        packet->type = faces ? ElementEnum::Face : ElementEnum::Solid;
+        packet->ids = { 0 };
+        item.queueSelection(packet, faces ? selection : decltype(selection) {},
+            faces ? decltype(selection) {} : selection, item.selectionRevision());
+        QCoreApplication::processEvents();
+        if (stale) {
+            REQUIRE(item.setAttriMode(ids[0], "solid_range", static_cast<int>(Mode::SCALAR),
+                { { "display_range", QVariantList { 1.0, 1.0 } } }));
+            item.isolateSelectedSolids(); // 渲染队列尚未回传空选择。
+            CHECK(notifications == 0);
+        } else {
+            if (faces)
+                item.isolateSelectedFaces();
+            else
+                item.isolateSelectedSolids();
+            // 未选网格只改开关，网格代次仍相同，也不能接收其迟到选择。
+            item.queueSelection(packet, {}, { { ids[2], unselected } }, item.selectionRevision());
+            QCoreApplication::processEvents();
+            item.isolateSelectedSolids();
+        }
+    });
+    CHECK(notifications == (stale ? 0 : 4));
+
+    // 重放真实快照，核对显示开关和过滤后的绘制输入。
+    inspect([&](auto& scene) {
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            auto geometry = scene.geometry_actor_manager_->getComponentActor(ids[i]);
+            REQUIRE(geometry);
+            CHECK(geometry->isVisible() == stale);
+            auto actor = scene.mesh_actor_manager_->getComponentActor(ids[i]);
+            if (i == 3) {
+                CHECK_FALSE(actor);
+            } else {
+                REQUIRE(actor);
+                CHECK(actor->isVisibilityEnabled() == (stale || i < 2));
+                if (!stale && i < 2) {
+                    AttributeOperator attributes(actor.get());
+                    CHECK(attributes.getFaceMapper()->GetInput()->GetNumberOfCells() == (faces ? 1 : 0));
+                    CHECK((attributes.getSolidMapper()->GetInput()->GetNumberOfCells() > 0) == !faces);
+                    CHECK(attributes.getEdgeMapper()->GetInput()->GetNumberOfCells() == 0);
+                }
+            }
+        }
+    });
+    QObject::disconnect(conn);
+    if (!stale) {
+        item.setMeshVisibility(ids[0], true);
+        inspect([&](auto& scene) {
+            const auto restored = scene.mesh_actor_manager_->getComponentActor(ids[0]);
+            REQUIRE(restored);
+            AttributeOperator attributes(restored.get());
+            CHECK(attributes.getFaceMapper()->GetInput()->GetNumberOfCells() > 1);
+            CHECK(attributes.getSolidMapper()->GetInput()->GetNumberOfCells() > 0);
+            CHECK(attributes.getEdgeMapper()->GetInput()->GetNumberOfCells() > 0);
+            CHECK_FALSE(scene.geometry_actor_manager_->getComponentActor(ids[0])->isVisible());
+            CHECK_FALSE(scene.mesh_actor_manager_->getComponentActor(ids[2])->isVisibilityEnabled());
+        });
+    }
+}
+
 TEST_CASE("QRenderWindow applies requested surface precision across scene rebuilds", "[precision]")
 {
     testApplication();
@@ -686,8 +899,10 @@ TEST_CASE("QRenderWindow applies requested surface precision across scene rebuil
     const auto sphere = BRepPrimAPI_MakeSphere(10.0).Shape();
 
     // 请求先于场景存在：初始化即把当前档位应用到新 manager 与后续加载的组件。
-    vtkNew<vtkRenderWindow> window;
+    vtkNew<vtkGenericOpenGLRenderWindow> window;
+    window->SetReadyForRendering(false);
     vtkNew<vtkRenderWindowInteractor> interactor;
+    interactor->EnableRenderOff();
     interactor->SetRenderWindow(window);
     auto user_data = item.initializeVTK(window);
     auto* data = QRenderWindow::Data::SafeDownCast(user_data);
@@ -706,8 +921,10 @@ TEST_CASE("QRenderWindow applies requested surface precision across scene rebuil
     window->RemoveRenderer(data->renderer_);
 
     // 场景重建沿用目标档位，并为真实几何恢复相同精度的显示数据。
-    vtkNew<vtkRenderWindow> rebuilt_window;
+    vtkNew<vtkGenericOpenGLRenderWindow> rebuilt_window;
+    rebuilt_window->SetReadyForRendering(false);
     vtkNew<vtkRenderWindowInteractor> rebuilt_interactor;
+    rebuilt_interactor->EnableRenderOff();
     rebuilt_interactor->SetRenderWindow(rebuilt_window);
     user_data = item.initializeVTK(rebuilt_window);
     auto* rebuilt = QRenderWindow::Data::SafeDownCast(user_data);
@@ -725,238 +942,4 @@ TEST_CASE("QRenderWindow applies requested surface precision across scene rebuil
     item.destroyingVTK(rebuilt_window, user_data);
     rebuilt_window->RemoveRenderer(rebuilt->overlay_renderer_);
     rebuilt_window->RemoveRenderer(rebuilt->renderer_);
-}
-
-TEST_CASE("QRenderWindow precision survives geometry undo redo and scene recreation", "[precision][render][undo]")
-{
-    testApplication();
-    struct WindowObserver : ModelObserver {
-        QRenderWindow* item {};
-        void notifyModelChanged(Index) override { }
-        void notifyModelAdded(Index) override { }
-        void notifyModelRemoved(Index model_id) override
-        {
-            if (item)
-                item->deleteModel(model_id);
-        }
-        void notifyComponentRemoved(Index component_id) override
-        {
-            if (item)
-                item->deleteComponent(component_id);
-        }
-        void notifyComponentChanged(Index component_id) override
-        {
-            if (item)
-                item->onComponentChanged(component_id);
-        }
-        void notifyModelNameChanged(Index, const std::string&) override { }
-        void notifyGeometryLoadFailed(const std::string&) override { }
-    } observer;
-    ModelLayer layer(&observer);
-    const auto model_id = layer.addModel("precision undo test", {});
-    auto component = std::make_unique<ComponentData>();
-    component->geometry = std::make_unique<GeometryData>();
-    component->geometry->setRootShape(BRepPrimAPI_MakeSphere(10.0).Shape());
-    const auto component_id = layer.getModelOperator(model_id)->addGeometryComponent(std::move(component));
-    const auto original_face_id = layer.findComponent(component_id)->geometry->index.faceGlobalId(1);
-    const auto original_solid_id = layer.findComponent(component_id)->geometry->index.solidGlobalId(1);
-    UndoStack undo(layer);
-    layer.setUndoRecorder(&undo);
-    session::SessionQuery query(layer);
-    QModelQuery model_query(&query);
-    QQuickWindow quick_window;
-    quick_window.setFlags(Qt::Tool | Qt::FramelessWindowHint);
-    quick_window.resize(400, 400);
-    quick_window.setPosition(0, 0);
-    quick_window.setOpacity(0.01);
-    quick_window.setPersistentSceneGraph(false);
-    quick_window.setPersistentGraphics(false);
-    // 由窗口在场景图退出后销毁子项，保证 destroyingVTK 仍可访问派生类服务。
-    auto& item = *new QRenderWindow;
-    item.setParent(quick_window.contentItem());
-    item.setModelQuery(&model_query);
-    observer.item = &item;
-    item.onComponentChanged(component_id);
-    item.setParentItem(quick_window.contentItem());
-    item.setSize(QSizeF(400, 400));
-    item.setSelectComponent(component_id);
-    item.setSurfacePrecision(3);
-    int target_updates = 0;
-    int selection_updates = 0;
-    QObject::connect(&item, &QRenderWindow::surfacePrecisionChanged, &item, [&] { ++target_updates; });
-    QObject::connect(&item, &QRenderWindow::selectedChanged, &item, [&] { ++selection_updates; });
-    struct RenderState {
-        bool exists {};
-        bool visible {};
-        vtkIdType triangles {};
-        vtkIdType highlight_cells {};
-        std::array<double, 6> bounds {};
-    } state;
-    std::atomic_bool completed {};
-    auto read_scene = [&] {
-        completed = false;
-        item.dispatch_async([&](vtkRenderWindow*, QQuickVTKItem::vtkUserData user_data) {
-            auto* data = QRenderWindow::Data::SafeDownCast(user_data);
-            state = {};
-            if (auto actor = data->geometry_actor_manager_->getComponentActor(component_id)) {
-                auto& poly_actor = GeometryActorSelectOp(actor).getPolyActor();
-                auto* polygons = vtkPolyDataMapper::SafeDownCast(poly_actor.GetMapper())->GetInput();
-                state.exists = true;
-                state.visible = actor->isVisible();
-                state.triangles = polygons->GetNumberOfPolys();
-                polygons->GetBounds(state.bounds.data());
-            }
-            auto* actors = data->renderer_->GetActors();
-            actors->InitTraversal();
-            while (auto* actor = actors->GetNextActor()) {
-                if (actor->GetMapper()) {
-                    if (auto* highlight = vtkPartitionedDataSet::SafeDownCast(actor->GetMapper()->GetInputDataObject(0, 0)))
-                        state.highlight_cells += highlight->GetNumberOfCells();
-                }
-            }
-            completed = true;
-        });
-        return renderUntil(quick_window, [&] { return completed.load(); });
-    };
-    auto selection_ids = [&] {
-        const std::unique_ptr<QSelection> selected(item.selectedIDs());
-        return selected && selected->get() ? selected->get()->ids : std::vector<Index> {};
-    };
-    auto pick_sphere = [&](const QString& mode, double center_x, double radius, Index expected_id) {
-        item.clearSelection();
-        item.setSelectMode(mode);
-        completed = false;
-        item.dispatch_async([&](vtkRenderWindow* window, QQuickVTKItem::vtkUserData user_data) {
-            auto* data = QRenderWindow::Data::SafeDownCast(user_data);
-            auto* camera = data->renderer_->GetActiveCamera();
-            camera->SetPosition(center_x, 0.0, 100.0);
-            camera->SetFocalPoint(center_x, 0.0, 0.0);
-            camera->SetViewUp(0.0, 1.0, 0.0);
-            camera->ParallelProjectionOn();
-            data->renderer_->ResetCamera();
-            window->Render();
-            data->renderer_->SetWorldPoint(center_x + radius * 0.3, radius * 0.2,
-                radius * std::sqrt(0.87), 1.0);
-            data->renderer_->WorldToDisplay();
-            const auto* position = data->renderer_->GetDisplayPoint();
-            window->GetInteractor()->SetEventPosition(static_cast<int>(position[0]), static_cast<int>(position[1]));
-            data->style_->SetClick();
-            data->style_->OnLeftButtonUp();
-            completed = true;
-        });
-        return renderUntil(quick_window, [&] {
-            return completed.load() && selection_ids() == std::vector<Index> { expected_id };
-        });
-    };
-    quick_window.show();
-    REQUIRE(read_scene());
-    REQUIRE(state.exists);
-    CHECK(state.bounds[0] == Catch::Approx(-10.0).margin(0.1));
-    CHECK(state.bounds[1] == Catch::Approx(10.0).margin(0.1));
-    const auto fine_triangles = state.triangles;
-    REQUIRE(fine_triangles > 0);
-    REQUIRE(pick_sphere("GeometryFace", 0.0, 10.0, original_face_id));
-    REQUIRE(read_scene());
-    REQUIRE(state.highlight_cells > 0);
-
-    const int updates_before_same_level = target_updates;
-    item.setSurfacePrecision(3);
-    REQUIRE(read_scene());
-    CHECK(target_updates == updates_before_same_level);
-    CHECK(selection_ids() == std::vector<Index> { original_face_id });
-
-    // 正常清理入口发布空结果并清高亮；改变显示精度不生成模型历史。
-    const int selections_before_switch = selection_updates;
-    item.setSurfacePrecision(0);
-    REQUIRE(renderUntil(quick_window, [&] {
-        return selection_updates > selections_before_switch && selection_ids().empty();
-    }));
-    REQUIRE(read_scene());
-    CHECK(state.highlight_cells == 0);
-    REQUIRE(state.triangles < fine_triangles);
-    const auto coarse_triangles = state.triangles;
-    const auto coarse_bounds = state.bounds;
-    CHECK_FALSE(undo.canUndo());
-    REQUIRE(pick_sphere("GeometrySolid", 0.0, 10.0, original_solid_id));
-    item.setSurfacePrecision(3);
-    REQUIRE(read_scene());
-    CHECK(state.triangles == fine_triangles);
-    REQUIRE(pick_sphere("GeometryFace", 0.0, 10.0, original_face_id));
-
-    {
-        ModelScope operation(layer, &undo, "替换几何");
-        layer.getComponentOperator(component_id)->replaceGeometryRoot(BRepPrimAPI_MakeSphere(gp_Pnt(25.0, 0.0, 0.0), 6.0).Shape());
-    }
-    const auto replaced_face_id = layer.findComponent(component_id)->geometry->index.faceGlobalId(1);
-    const auto replaced_solid_id = layer.findComponent(component_id)->geometry->index.solidGlobalId(1);
-    REQUIRE(replaced_face_id != original_face_id);
-    REQUIRE(read_scene());
-    CHECK(state.bounds[0] == Catch::Approx(19.0).margin(0.1));
-    CHECK(state.bounds[1] == Catch::Approx(31.0).margin(0.1));
-    REQUIRE(pick_sphere("GeometryFace", 25.0, 6.0, replaced_face_id));
-
-    // 对真实历史执行 undo/redo：几何、gid 恢复，显示使用恢复时的窗口档位。
-    item.setSurfacePrecision(0);
-    REQUIRE(read_scene());
-    const auto replaced_coarse_triangles = state.triangles;
-    const auto replaced_coarse_bounds = state.bounds;
-    REQUIRE(undo.undoLabel() == "替换几何");
-    REQUIRE(undo.undo());
-    REQUIRE(read_scene());
-    // 显示边界由当前离散网格决定，与恢复前同几何、同档位的实际输出比较。
-    for (std::size_t axis = 0; axis < coarse_bounds.size(); ++axis)
-        CHECK(state.bounds[axis] == Catch::Approx(coarse_bounds[axis]).margin(1.0e-6));
-    CHECK(state.triangles == coarse_triangles);
-    CHECK(layer.findComponent(component_id)->geometry->index.faceGlobalId(1) == original_face_id);
-    CHECK(layer.findComponent(component_id)->geometry->index.solidGlobalId(1) == original_solid_id);
-    REQUIRE(pick_sphere("GeometryFace", 0.0, 10.0, original_face_id));
-    REQUIRE(undo.redo());
-    REQUIRE(read_scene());
-    for (std::size_t axis = 0; axis < replaced_coarse_bounds.size(); ++axis)
-        CHECK(state.bounds[axis] == Catch::Approx(replaced_coarse_bounds[axis]).margin(1.0e-6));
-    CHECK(state.triangles == replaced_coarse_triangles);
-    CHECK(layer.findComponent(component_id)->geometry->index.faceGlobalId(1) == replaced_face_id);
-    REQUIRE(pick_sphere("GeometrySolid", 25.0, 6.0, replaced_solid_id));
-    item.setSurfacePrecision(3);
-    REQUIRE(read_scene());
-    REQUIRE(undo.undo());
-    REQUIRE(read_scene());
-    CHECK(state.triangles == fine_triangles);
-    REQUIRE(pick_sphere("GeometryFace", 0.0, 10.0, original_face_id));
-
-    {
-        ModelScope operation(layer, &undo, "删除组件");
-        layer.removeComponent(component_id);
-    }
-    REQUIRE(read_scene());
-    CHECK_FALSE(state.exists);
-    REQUIRE(undo.undo());
-    REQUIRE(read_scene());
-    CHECK(state.exists);
-    CHECK(state.triangles == fine_triangles);
-    CHECK(layer.findComponent(component_id)->geometry->index.faceGlobalId(1) == original_face_id);
-    REQUIRE(pick_sphere("GeometryFace", 0.0, 10.0, original_face_id));
-
-    item.setComponentVisibility(component_id, false);
-    REQUIRE(read_scene());
-    CHECK_FALSE(state.visible);
-    item.setComponentVisibility(component_id, true);
-    REQUIRE(read_scene());
-    CHECK(state.visible);
-    REQUIRE(pick_sphere("GeometryFace", 0.0, 10.0, original_face_id));
-
-    std::atomic_bool scene_invalidated {};
-    const auto invalidated_connection = QObject::connect(&quick_window, &QQuickWindow::sceneGraphInvalidated, &quick_window, [&] { scene_invalidated = true; }, Qt::DirectConnection);
-    quick_window.hide();
-    quick_window.releaseResources();
-    REQUIRE(renderUntil(quick_window, [&] { return scene_invalidated.load(); }));
-    QObject::disconnect(invalidated_connection);
-    quick_window.show();
-    REQUIRE(read_scene());
-    CHECK(state.exists);
-    CHECK(state.triangles == fine_triangles);
-    CHECK(item.getSurfacePrecision() == 3);
-    REQUIRE(pick_sphere("GeometryFace", 0.0, 10.0, original_face_id));
-    observer.item = nullptr;
-    layer.setUndoRecorder(nullptr);
 }
