@@ -46,9 +46,18 @@ precess.app = SimpleNamespace(call_later=call_later, cancel_call=callbacks.pop)
 precess.current = SimpleNamespace(
     query=SimpleNamespace(
         list_models=list_models,
+        has_model=lambda i: i == 1 and bool(models),
+        has_component=lambda i: i == 2 and bool(models),
+        geometry_summary=lambda _: SimpleNamespace(has_geometry=True, vertex_count=8, edge_count=12, face_count=6, solid_count=1),
+        mesh_summary=lambda _: SimpleNamespace(has_mesh=False),
+        component_attribute_infos=lambda _: [],
         component_summaries=lambda _: [SimpleNamespace(
-            component_id=2, name="box", has_geometry=True, has_mesh=False,
+            component_id=2, name="box", material_id=7, has_geometry=True, has_mesh=False,
         )],
+    ),
+    undo_stack=SimpleNamespace(
+        scope_active=lambda: False, undo_label=lambda: "box", redo_label=lambda: "box",
+        undo=lambda: bool(models and models.pop()), redo=lambda: not models.append(SimpleNamespace(model_id=1)),
     ),
     call=create_box,
     feature_names=lambda: ["CreateBox"],
@@ -102,7 +111,7 @@ def invoke_client():
     assert post("notifications/initialized", notification=True)[0] == 202
     status, listed = post("tools/list")
     assert status == 200
-    assert {tool["name"] for tool in listed["result"]["tools"]} == {"list_models", "create_box"}
+    assert {tool["name"] for tool in listed["result"]["tools"]} == {"list_models", "create_box", "list_components", "inspect_component", "undo", "redo"}
     empty = post("tools/call", {"name": "list_models"})[1]["result"]
     assert empty.get("structuredContent") == {"models": []}, empty
 
@@ -118,6 +127,23 @@ def invoke_client():
     assert not models
     assert post("tools/call", args)[1]["result"]["structuredContent"] == {"model_id": 1, "component_id": 2}
     assert post("tools/call", {"name": "list_models"})[1]["result"]["structuredContent"]["models"][0]["model_id"] == 1
+
+
+    def call(name, **arguments):
+        return post("tools/call", {"name": name, "arguments": arguments})[1]["result"]
+
+    assert call("list_components", model_id=1)["structuredContent"]["components"][0]["material_id"] == 7
+    detail = call("inspect_component", component_id=2)["structuredContent"]
+    assert detail["geometry"]["face_count"] == 6 and detail["mesh"] is None
+    assert call("inspect_component", component_id=3)["isError"]
+    assert call("list_components", model_id=3)["isError"]
+    state["busy"] = True
+    for name in ("undo", "redo"):
+        assert "busy" in call(name)["content"][0]["text"]
+    state["busy"] = False
+    assert call("undo")["structuredContent"] == {"success": True, "status": "applied", "label": "box"}
+    assert call("undo")["structuredContent"]["status"] == "empty"
+    assert call("redo")["structuredContent"]["success"]
 
 
 try:

@@ -52,6 +52,8 @@ qt_add_library(pythonApp STATIC
     QPythonRuntime.h
 )
 if(TARGET precess_bindings)
+    # 桌面宿主动态导入绑定，两者必须使用相同的 Session 布局。
+    add_dependencies(pythonApp precess_bindings)
     target_sources(pythonApp PRIVATE QPythonAppModule.cpp)
     target_link_libraries(pythonApp PRIVATE pybind11::embed)
     set(mcp_package_dir "${CMAKE_CURRENT_SOURCE_DIR}/../mcp/zenithgrid_mcp")

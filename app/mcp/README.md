@@ -31,5 +31,8 @@ import zenithgrid_mcp; print(zenithgrid_mcp.connection_info())
 
 | 工具 | 参数 | 结果 |
 | --- | --- | --- |
+| `list_components` | `model_id` | 组件、材料 ID、几何及网格存在状态 |
+| `inspect_component` | `component_id` | 几何与网格各自的点、边、面、体数量（缺失时为 null），以及网格属性摘要 |
+| `undo` / `redo` | 空对象 | 操作当前窗口共享历史，返回 success、status、label。模型忙时返回工具错误 |
 | `list_models` | 空对象 | 当前窗口中的模型和组件摘要 |
 | `create_box` | 有限正数 `length_x`、`length_y`、`length_z`，可选原点 `origin_x`、`origin_y`、`origin_z` 默认为 0 | 创建一个新模型承载长方体，返回模型与组件 ID |

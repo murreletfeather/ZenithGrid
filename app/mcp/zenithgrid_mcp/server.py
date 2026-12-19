@@ -4,7 +4,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from .host.gui_dispatch import ToolRejected
-from .tools import geometry, models
+from .tools import geometry, history, models
 
 
 def create_server(requests, session_access):
@@ -18,4 +18,5 @@ def create_server(requests, session_access):
 
     models.register(mcp, invoke, session_access)
     geometry.register(mcp, invoke, session_access)
+    history.register(mcp, invoke, session_access)
     return mcp
