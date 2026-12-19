@@ -142,6 +142,16 @@ std::string elementTypeNameList()
     return names;
 }
 
+// Selection 元素类型赋值：名字须在 ElementEnum::Type 内；
+// 允许集合由功能 handler 决定，此处只校验名字合法
+void assignElementType(Selection& selection, const std::string& name)
+{
+    const std::optional<ElementEnum::Type> element_type = elementTypeFromName(name);
+    if (!element_type)
+        throw py::value_error("未知的元素类型名：" + name + "；合法名字为 " + elementTypeNameList());
+    selection.type = *element_type;
+}
+
 // 任务状态的展示名（与 JobState 枚举一致）
 std::string jobStateName(systems::job::JobState state)
 {
@@ -217,41 +227,14 @@ core::ArgObject pythonToArgObject(const core::ArgType& type, py::handle value)
     case ArgTypeEnum::Combo:
         // Combo 按选项下标设置（下标到选项文本的映射经 feature_params 自省查询）
         return core::ArgObject::create<ArgTypeEnum::Combo>(value.cast<int>());
-    case ArgTypeEnum::Selector: {
-        // Selector 由 dict 描述：ids（list[int]）、type（元素类型名）、component_id（可选）
-        if (!py::isinstance<py::dict>(value))
-            throw py::type_error("参数 \"" + type.name + "\" 需要 dict{ids, type, component_id?}");
-        const py::dict source = py::reinterpret_borrow<py::dict>(value);
-        if (!source.contains("ids"))
-            throw py::type_error("参数 \"" + type.name + "\" 缺少 \"ids\"（list[int]）");
-        const py::object raw_ids = source["ids"];
-        if (!py::isinstance<py::list>(raw_ids))
-            throw py::type_error("参数 \"" + type.name + "\" 的 \"ids\" 必须是 list[int]");
-        auto selection = std::make_shared<Selection>();
-        for (const py::handle raw_id : py::reinterpret_borrow<py::list>(raw_ids)) {
-            if (!py::isinstance<py::int_>(raw_id))
-                throw py::type_error("参数 \"" + type.name + "\" 的 \"ids\" 元素必须是 int");
-            selection->ids.push_back(raw_id.cast<Index>());
+    case ArgTypeEnum::Selector:
+        // 字段校验在 Selection 的属性赋值时完成，此处只做类型转换；
+        // pybind 的 cast 失败默认抛 RuntimeError 且不点明参数，转成带参数名的 TypeError
+        try {
+            return core::ArgObject::create<ArgTypeEnum::Selector>(value.cast<std::shared_ptr<Selection>>());
+        } catch (const py::cast_error&) {
+            throw py::type_error("参数 \"" + type.name + "\" 需要 precess.Selection");
         }
-        if (!source.contains("type"))
-            throw py::type_error("参数 \"" + type.name + "\" 缺少 \"type\"（str）");
-        const py::object raw_element = source["type"];
-        if (!py::isinstance<py::str>(raw_element))
-            throw py::type_error("参数 \"" + type.name + "\" 的 \"type\" 必须是 str");
-        // 只校验名字合法：允许集合由功能 handler 决定，不按 content 过滤
-        const std::string element_name = raw_element.cast<std::string>();
-        const std::optional<ElementEnum::Type> element_type = elementTypeFromName(element_name);
-        if (!element_type)
-            throw py::value_error("参数 \"" + type.name + "\" 的 \"type\" 未知：" + element_name + "；合法名字为 " + elementTypeNameList());
-        selection->type = *element_type;
-        if (source.contains("component_id")) {
-            const py::object raw_component = source["component_id"];
-            if (!py::isinstance<py::int_>(raw_component))
-                throw py::type_error("参数 \"" + type.name + "\" 的 \"component_id\" 必须是 int");
-            selection->component_id = raw_component.cast<Index>();
-        }
-        return core::ArgObject::create<ArgTypeEnum::Selector>(std::move(selection));
-    }
     default:
         throw py::type_error("参数 \"" + type.name + "\" 的类型暂不支持从 Python 设置");
     }
@@ -295,15 +278,11 @@ py::object argObjectToPython(const core::ArgType& type, const core::ArgObject& o
             return py::cast(*value);
         break;
     case ArgTypeEnum::Selector:
-        // 与 set_parameter 接受的 dict 同形；空指针表示尚未选择
+        // 与 set_parameter 接受的 Selection 同形；空载荷返回 None
         if (const auto* value = object.get<ArgTypeEnum::Selector>()) {
             if (!*value)
                 return py::none();
-            py::dict selection;
-            selection["ids"] = (*value)->ids;
-            selection["type"] = elementTypeName((*value)->type);
-            selection["component_id"] = (*value)->component_id;
-            return selection;
+            return py::cast(*value);
         }
         break;
     case ArgTypeEnum::Button:
@@ -413,6 +392,45 @@ PYBIND11_MODULE(precess, m)
             const systems::job::JobState state = job.state();
             return "Job(name='" + job.name() + "', state='" + jobStateName(state) + "', terminal="
                 + (systems::job::isTerminal(state) ? "True" : "False") + ")"; });
+
+    // —— 选择对象 ——
+    py::class_<Selection, std::shared_ptr<Selection>>(m, "Selection",
+        "选择对象：ids 为 id 序列，type 为 ElementEnum::Type 的名字，component_id 缺省 -1；"
+        "未赋值的字段保持缺省状态（ids 为空、type 为 None）。"
+        "Python 会话未装配活动组件 provider，component_id 缺省时功能无法回退到"
+        "对象树选中态，依赖组件身份的功能需要显式给出")
+        .def(py::init([]() { return std::make_shared<Selection>(); }),
+            "构造空选择")
+        .def(py::init([](std::vector<Index> ids, const std::string& type, Index component_id) {
+                 auto selection = std::make_shared<Selection>();
+                 selection->ids = std::move(ids);
+                 assignElementType(*selection, type);
+                 selection->component_id = component_id;
+                 return selection;
+             }),
+            py::arg("ids"), py::arg("type"), py::arg("component_id") = -1,
+            "按关键字构造；type 未知时抛 ValueError")
+        .def_property("ids",
+            [](const Selection& s) { return s.ids; },
+            [](Selection& s, const std::vector<Index>& ids) { s.ids = ids; },
+            "id 序列（list[int]）")
+        .def_property("type",
+            [](const Selection& s) { return elementTypeName(s.type); },
+            [](Selection& s, const std::string& name) { assignElementType(s, name); },
+            "元素类型名；未知名字抛 ValueError 并列出全部合法名字")
+        .def_property("component_id",
+            [](const Selection& s) { return s.component_id; },
+            [](Selection& s, Index component_id) { s.component_id = component_id; },
+            "所属组件 id；缺省 -1 表示未携带")
+        .def("__repr__", [](const Selection& s) {
+            std::string ids;
+            for (const Index id : s.ids) {
+                if (!ids.empty())
+                    ids += ", ";
+                ids += std::to_string(id);
+            }
+            return "Selection(ids=[" + ids + "], type='" + elementTypeName(s.type)
+                + "', component_id=" + std::to_string(s.component_id) + ")"; });
 
     // —— 会话 ——
     py::class_<Session>(m, "Session")

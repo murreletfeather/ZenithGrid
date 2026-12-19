@@ -151,9 +151,11 @@ if plugins_dir.is_dir():
     assert len(set(face_ids)) == 6, face_ids
 
     # 截面为 Selector（声明下标 0），方向与长度沿用声明默认值 (0, 0, 1) 与 10
-    assert session.set_parameter("ExtrudeFace", 0,
-                                 {"ids": [face_ids[0]], "type": "GeometryFace",
-                                  "component_id": extrude_component_id})
+    section = precess.Selection()
+    section.ids = [face_ids[0]]
+    section.type = "GeometryFace"
+    section.component_id = extrude_component_id
+    assert session.set_parameter("ExtrudeFace", 0, section)
     job = session.invoke("ExtrudeFace")
     assert isinstance(job, precess.Job), job
     # 裸 Session 无调度器：功能任务同步执行，返回时已是终态
@@ -169,33 +171,51 @@ if plugins_dir.is_dir():
     job.cancel()
     assert job.state == "Done" and job.terminal is True, job.state
 
-    # Selector 当前值回读与 set_parameter 入参同形
+    # Selector 当前值回读为 Selection，与入参同形
     extrude_params = session.feature_params("ExtrudeFace")
-    assert extrude_params[0]["current"] == {"ids": [face_ids[0]], "type": "GeometryFace",
-                                            "component_id": extrude_component_id}, extrude_params[0]
+    current_section = extrude_params[0]["current"]
+    assert isinstance(current_section, precess.Selection), current_section
+    assert current_section.ids == [face_ids[0]], current_section
+    assert current_section.type == "GeometryFace", current_section
+    assert current_section.component_id == extrude_component_id, current_section
 
     # 源面保留、拉伸结果追加到源组件：6 源面 + 6 棱柱面，实体 1 -> 2
     extruded_summary = query.geometry_summary(extrude_component_id)
     assert extruded_summary.solid_count == 2, extruded_summary
     assert extruded_summary.face_count == 12, extruded_summary
 
-    # Selector 错误路径：枚举名须在 ElementEnum::Type 内，ids 须为列表
+    # 未知元素类型名抛 ValueError，错误信息列出 ElementEnum::Type 的全部合法名字
     try:
-        session.set_parameter("ExtrudeFace", 0, {"ids": [face_ids[0]], "type": "NoSuchElement"})
+        precess.Selection().type = "NoSuchElement"
         raise AssertionError("expected ValueError for unknown element type name")
     except ValueError as error:
-        # 错误信息列出 ElementEnum::Type 的全部合法名字
         for element_name in ("None", "Solid", "Face", "Edge", "Vertex",
                              "GeometrySolid", "GeometryFace", "GeometryEdge", "GeometryVertex",
                              "Component"):
             assert element_name in str(error), (element_name, error)
         assert "Block" not in str(error) and "Group" not in str(error), error
-    for bad_selector in (17, {"ids": 17, "type": "GeometryFace"}):
+    # 字段类型错误在赋值处即抛 TypeError
+    for field, bad_value in (("ids", 17), ("type", 17), ("component_id", "x")):
+        try:
+            setattr(precess.Selection(), field, bad_value)
+            raise AssertionError("expected TypeError for " + field + "=" + repr(bad_value))
+        except TypeError:
+            pass
+    for bad_selector in (17, {"ids": [face_ids[0]], "type": "GeometryFace"}):
         try:
             session.set_parameter("ExtrudeFace", 0, bad_selector)
             raise AssertionError("expected TypeError for " + repr(bad_selector))
         except TypeError:
             pass
+    empty_selection = precess.Selection()
+    assert empty_selection.ids == [], empty_selection
+    assert empty_selection.type == "None", empty_selection
+    assert empty_selection.component_id == -1, empty_selection
+    kw_section = precess.Selection(ids=[face_ids[0]], type="GeometryFace",
+                                   component_id=extrude_component_id)
+    assert kw_section.ids == [face_ids[0]], kw_section
+    assert kw_section.type == "GeometryFace", kw_section
+    assert kw_section.component_id == extrude_component_id, kw_section
 
     # —— 参数当前值：feature_params 每项带 current，与声明串 default 分离 ——
     params_view = session.feature_params("CreateBox")
@@ -251,9 +271,9 @@ if plugins_dir.is_dir():
                       for local_id in range(1, 7)]
     assert all(face_id is not None for face_id in async_face_ids), async_face_ids
 
-    assert async_session.set_parameter("ExtrudeFace", 0,
-                                       {"ids": [async_face_ids[0]], "type": "GeometryFace",
-                                        "component_id": async_box_id})
+    async_section = precess.Selection(ids=[async_face_ids[0]], type="GeometryFace",
+                                      component_id=async_box_id)
+    assert async_session.set_parameter("ExtrudeFace", 0, async_section)
     # 任务未到终态时 handler 只回文字，任务身份经 current_job 读取
     assert async_session.invoke("ExtrudeFace") == "正在计算拉伸…"
     running_job = async_session.current_job
