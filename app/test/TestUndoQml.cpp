@@ -2425,6 +2425,12 @@ TEST_CASE("Actual undo clears offscreen selectors only after successful restorat
     auto* selection_state = f.selection_state;
     auto& model = *manager->getModelManager();
     auto& system = *manager->getFeatureSystemAdaptor()->featureSystem();
+    // 撤销清理后参数保存空 Selection 内容（type=None、ids 为空、component_id=-1）。
+    const auto has_empty_selection = [&system](int index) {
+        const auto* value = system.params("ManySelectors")->value(index).get<ArgTypeEnum::Selector>();
+        return value && *value && (*value)->ids.empty()
+            && (*value)->type == ElementEnum::None && (*value)->component_id == -1;
+    };
     systems::feature::HandlerMetaData meta;
     meta.name = "ManySelectors";
     REQUIRE(system.registerHandler(meta, systems::feature::FeatureSystem::SystemHandlerPtr { std::make_unique<ManySelectors>().release() }));
@@ -2466,7 +2472,7 @@ TEST_CASE("Actual undo clears offscreen selectors only after successful restorat
     CHECK(selection_state->property("listeningSelectorIndex").toInt() == -1);
     CHECK(selection_state->property("selectionRevision").toInt() > revision);
     for (int i = 0; i < 50; ++i)
-        CHECK_FALSE(*system.params("ManySelectors")->value(i).get<ArgTypeEnum::Selector>());
+        CHECK(has_empty_selection(i));
     // redo 同样经真实恢复路径触发清理。
     REQUIRE(undo->canRedo());
     REQUIRE(manager->getFeatureSystemAdaptor()->setParameter("ManySelectors", 49, QVariant::fromValue(&selection)));
@@ -2475,7 +2481,7 @@ TEST_CASE("Actual undo clears offscreen selectors only after successful restorat
     CHECK(applied == 2);
     CHECK(model.modelById(mid));
     CHECK(selection_state->property("listeningSelectorIndex").toInt() == -1);
-    CHECK_FALSE(*system.params("ManySelectors")->value(49).get<ArgTypeEnum::Selector>());
+    CHECK(has_empty_selection(49));
 }
 
 namespace {

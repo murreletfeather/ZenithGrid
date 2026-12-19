@@ -84,14 +84,38 @@ TEST_CASE("Selection parameter requires typed selections and preserves values on
     const auto* params = system.params("SelectionTest");
     REQUIRE(params != nullptr);
     REQUIRE(*params->value(0).get<ArgTypeEnum::Selector>() == selection.get());
+    SECTION("Default-constructed Selection starts as unselected")
+    {
+        const Selection default_selection;
+        CHECK(default_selection.type == ElementEnum::None);
+        CHECK(default_selection.ids.empty());
+        CHECK(default_selection.component_id == -1);
+    }
 
-    SECTION("Empty selection object clears the stored selection")
+    SECTION("Empty selection object stores an empty Selection")
     {
         QSelection empty_selection;
+        REQUIRE(empty_selection.get() != nullptr);
         REQUIRE(adaptor.setParameter("SelectionTest", 0, QVariant::fromValue(&empty_selection)));
         const auto* value = params->value(0).get<ArgTypeEnum::Selector>();
         REQUIRE(value != nullptr);
-        CHECK_FALSE(*value);
+        REQUIRE((*value) != nullptr);
+        CHECK((*value)->ids.empty());
+        CHECK((*value)->type == ElementEnum::None);
+        CHECK((*value)->component_id == -1);
+    }
+    SECTION("Null inputs fall back to an empty Selection")
+    {
+        QSelection from_null(std::unique_ptr<Selection> { });
+        REQUIRE(from_null.get() != nullptr);
+        CHECK(from_null.size() == 0);
+        CHECK(from_null.type() == ElementEnum::None);
+        CHECK(from_null.getComponentId() == -1);
+        from_null.set(nullptr);
+        REQUIRE(from_null.get() != nullptr);
+        CHECK(from_null.size() == 0);
+        CHECK(from_null.type() == ElementEnum::None);
+        CHECK(from_null.getComponentId() == -1);
     }
     SECTION("Typed null selection pointer clears the stored selection")
     {
