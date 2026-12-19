@@ -103,8 +103,6 @@ const ElementTypeEntry elementTypeTable[] {
     { "Face", ElementEnum::Face },
     { "Edge", ElementEnum::Edge },
     { "Vertex", ElementEnum::Vertex },
-    { "Block", ElementEnum::Block },
-    { "Group", ElementEnum::Group },
     { "GeometrySolid", ElementEnum::GeometrySolid },
     { "GeometryFace", ElementEnum::GeometryFace },
     { "GeometryEdge", ElementEnum::GeometryEdge },

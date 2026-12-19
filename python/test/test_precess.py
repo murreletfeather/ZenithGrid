@@ -185,10 +185,11 @@ if plugins_dir.is_dir():
         raise AssertionError("expected ValueError for unknown element type name")
     except ValueError as error:
         # 错误信息列出 ElementEnum::Type 的全部合法名字
-        for element_name in ("None", "Solid", "Face", "Edge", "Vertex", "Block", "Group",
+        for element_name in ("None", "Solid", "Face", "Edge", "Vertex",
                              "GeometrySolid", "GeometryFace", "GeometryEdge", "GeometryVertex",
                              "Component"):
             assert element_name in str(error), (element_name, error)
+        assert "Block" not in str(error) and "Group" not in str(error), error
     for bad_selector in (17, {"ids": 17, "type": "GeometryFace"}):
         try:
             session.set_parameter("ExtrudeFace", 0, bad_selector)

@@ -3,6 +3,13 @@
 #include <vector>
 #include "Core.h"
 
+/**
+ * @brief 元素类型枚举（plugins / model / python 共用）
+ *
+ * 保持 unscoped enum：外层 ElementEnum 已提供作用域。
+ *
+ * @todo 与 core::SelectMode 合并为单一枚举，只保留一个 None（见 core/Core.h）。
+ */
 class ElementEnum {
 public:
     enum Type
@@ -12,8 +19,6 @@ public:
         Face,
         Edge,
         Vertex,
-        Block,
-        Group,
         GeometrySolid,
         GeometryFace,
         GeometryEdge,
