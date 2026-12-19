@@ -233,6 +233,10 @@ _For more examples, please refer to the [Documentation](https://gitee.com/Zenith
     * [ ] 无头 CLI 与 wheel 打包（含插件加载的 Qt 解耦）
   * [ ] 无头软件：软件不是必须得要一个UI吧！命令行也是一种调用接口方法
   * [ ] C/S架构：模型层打包成服务器上的服务，类ParaView
+* [ ] **MCP 功能暴露与工具化**：
+  * [ ] 四个静态类型化元工具暴露 feature：`list_features` / `describe_feature` / `call_feature` / `get_operation_status`
+  * [ ] 自由 Python 执行 `execute_python`（默认关闭、显式配置开启）：GUI 线程同步执行多语句脚本，共享 `__main__` 命名空间，赋值 `_result_` 返回 JSON；非事务、不可安全中止、不自动重试
+  * [ ] Python 执行实施顺序：先完成 Python 运行时脚本执行入口与测试；PR199 合并后补宿主桥接 `precess.app.execute_script`；最后随工具化接入 `execute_python` 工具
 * [ ] 插件管理
   * [x] 插件管理界面：偏好设置中提供插件注册/注销管理
   * [ ] 完善动态插件机制：ABI稳定过于抽象，在用户的插件使用过程中逐渐完善
