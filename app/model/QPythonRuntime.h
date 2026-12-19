@@ -5,6 +5,7 @@
 #include <QString>
 #include <QVariantMap>
 
+#include <functional>
 #include <memory>
 
 namespace session {
@@ -58,6 +59,8 @@ public:
      * @brief 解释器是否就绪（初始化成功且 precess 模块可用）
      */
     bool isAvailable() const;
+    //! @brief 在桌面会话就绪后启动随应用部署的 Python MCP 服务。
+    void startMcp(std::function<bool()> is_model_busy);
     /**
      * @brief 最近一次初始化失败的描述（界面提示用），空串表示无失败记录
      */
@@ -85,6 +88,7 @@ signals:
      * @brief 可用状态变化（初始化成功或失败后发出）
      */
     void availableChanged();
+    void mcpFirstModelCreated();
 
 private:
     void ensureInitialized(); //> execute 的懒初始化入口，仅未初始化且无失败记录时才真正初始化

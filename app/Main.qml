@@ -275,6 +275,14 @@ ApplicationWindow {
         }
     }
 
+    Connections {
+        target: QModelManager.pythonRuntime
+        function onMcpFirstModelCreated() {
+            if (App.registry.renderWindow)
+                App.registry.renderWindow.resetCamera()
+        }
+    }
+
     Docking.DockHost {
         id: dockHost
         anchors.fill: parent

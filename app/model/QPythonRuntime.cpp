@@ -15,10 +15,12 @@
 #include "python/runtime.h"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QThread>
 #include <spdlog/spdlog.h>
 
 #include <filesystem>
+#include <utility>
 
 // 宿主配置宏由 app/model 仅在真实模式（precess 模块存在）下定义；桩模式下
 // Runtime 忽略 config，空值兜底即可
@@ -67,6 +69,21 @@ QPythonRuntime::~QPythonRuntime()
 bool QPythonRuntime::isAvailable() const
 {
     return runtime_->isAvailable();
+}
+
+void QPythonRuntime::startMcp(std::function<bool()> is_model_busy)
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    const QDir directory(QCoreApplication::applicationDirPath());
+    if (!directory.exists(QStringLiteral("python/zenithgrid_mcp_deps/mcp"))) {
+        spdlog::info("Python MCP 依赖未部署，跳过服务启动");
+        return;
+    }
+    ensureInitialized();
+    if (isAvailable()) {
+        python::app::startMcp(std::move(is_model_busy), [this] { emit mcpFirstModelCreated(); });
+        connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, &python::app::stopMcp);
+    }
 }
 
 QString QPythonRuntime::lastError() const

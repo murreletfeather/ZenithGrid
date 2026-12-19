@@ -95,7 +95,7 @@ int QApplicationStartup::run()
     // 浏览器管理事件循环，启动对象及其引擎由 main 持久保留。
     if (!initialize())
         return -1;
-    installKeyEventForwarder();
+    initializeModelServices();
     startup_finished_ = true;
     return 0;
 #else
@@ -147,13 +147,18 @@ bool QApplicationStartup::initialize()
     }
 }
 
-void QApplicationStartup::installKeyEventForwarder()
+void QApplicationStartup::initializeModelServices()
 {
     if (auto* model_manager = engine_->singletonInstance<QModelManager*>("app.model", "QModelManager")) {
         if (auto* feature_adaptor = model_manager->getFeatureSystemAdaptor()) {
             key_event_forwarder_ = std::make_unique<KeyEventForwarder>(*feature_adaptor);
             app_.installEventFilter(key_event_forwarder_.get());
         }
+#ifndef __EMSCRIPTEN__
+        model_manager->getPythonRuntime()->startMcp([model_manager] {
+            return model_manager->getTaskStatus()->isWritePending();
+        });
+#endif
     }
 }
 
@@ -218,6 +223,6 @@ void QApplicationStartup::finishStartup()
     app_.setQuitOnLastWindowClosed(true);
     if (main_window_)
         main_window_->requestActivate();
-    installKeyEventForwarder();
+    initializeModelServices();
 }
 #endif
