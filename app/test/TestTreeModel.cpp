@@ -390,7 +390,7 @@ TEST_CASE("TreeModel keeps reported visibility when a subtype re-enters the tree
     };
 
     // 瀹屾暣浜屽厓缁撴灉涓€娆″簲鐢細缃戞牸鍙銆佸嚑浣曢殣钘忋€?
-    tree.syncComponentVisibility(component_id, true, false, { }, { });
+    tree.syncComponentVisibility(component_id, true, false);
     CHECK(subtype_visible(TreeNode::NodeType::Mesh));
     CHECK_FALSE(subtype_visible(TreeNode::NodeType::Geometry));
     CHECK(component_visible());
@@ -400,13 +400,13 @@ TEST_CASE("TreeModel keeps reported visibility when a subtype re-enters the tree
     REQUIRE(component_operator);
     component_operator->removeMesh();
     model.flushNotifications();
-    tree.syncComponentVisibility(component_id, false, false, { }, { });
+    tree.syncComponentVisibility(component_id, false, false);
     tree.refresh();
     CHECK_FALSE(subtype_visible(TreeNode::NodeType::Mesh));
     CHECK_FALSE(component_visible());
 
     // 鎾ら攢鎭㈠锛氱粨鏋勫悓姝ュ皻鏈墽琛屾椂鍥炰紶"缃戞牸鍙銆佸嚑浣曢殣钘?锛屽垱寤哄悗涓嶅緱琚粯璁ゅ€艰鐩栥€?
-    tree.syncComponentVisibility(component_id, true, false, { }, { });
+    tree.syncComponentVisibility(component_id, true, false);
     component_operator->replaceMesh(std::make_unique<MeshData>());
     model.flushNotifications();
     tree.refresh();
@@ -440,8 +440,8 @@ TEST_CASE("TreeModel applies reported visibility to components waiting to enter 
     tree.requestRefresh();
     CHECK_FALSE(tree.findIndexByNodeId(component_id, 1).isValid());
 
-    // 节点入树前回传网格开启、面类型全隐、几何关闭，构造节点不得丢失类型过滤。
-    tree.syncComponentVisibility(component_id, true, false, { 5, 9 }, { });
+    // 节点入树前回传整体隐藏，构造网格和几何节点时应用此前的结果。
+    tree.syncComponentVisibility(component_id, false, false);
     REQUIRE(waitForCondition([&] {
         const auto idx = tree.findIndexByNodeId(component_id, 1);
         return idx.isValid() && !tree.data(idx, TreeModel::IsVisibleRole).toBool();
@@ -504,11 +504,11 @@ TEST_CASE("TreeModel requests visibility without mutating the display copy", "[T
     CHECK(tree.data(component_index, TreeModel::VisibilityStateRole).toInt() == Qt::Checked);
     CHECK(tree.data(mesh_index, TreeModel::VisibilityStateRole).toInt() == Qt::Checked);
 
-    tree.syncComponentVisibility(component_id, true, false, { }, { });
+    tree.syncComponentVisibility(component_id, true, false);
     CHECK(tree.data(mesh_index, TreeModel::IsVisibleRole).toBool());
     CHECK(tree.data(component_index, TreeModel::VisibilityStateRole).toInt() == Qt::PartiallyChecked);
 
-    tree.syncComponentVisibility(component_id, false, false, { }, { });
+    tree.syncComponentVisibility(component_id, false, false);
     CHECK_FALSE(tree.data(component_index, TreeModel::IsVisibleRole).toBool());
     requests = 0;
     tree.requestAllVisibility(true);
@@ -535,7 +535,7 @@ TEST_CASE("TreeModel hides element nodes with their reported subtype", "[TreeMod
     const Index component_id = model.modelById(model_id)->componentIds().front();
     tree.refresh();
 
-    tree.syncComponentVisibility(component_id, false, true, { }, { });
+    tree.syncComponentVisibility(component_id, false, true);
     const QModelIndex component_index = tree.findIndexByNodeId(component_id, 1);
     REQUIRE(component_index.isValid());
     const QModelIndex mesh_index = tree.index(0, 0, component_index);
@@ -546,7 +546,7 @@ TEST_CASE("TreeModel hides element nodes with their reported subtype", "[TreeMod
     for (int i = 0; i < tree.rowCount(mesh_index); ++i)
         CHECK_FALSE(tree.data(tree.index(i, 0, mesh_index), TreeModel::IsVisibleRole).toBool());
 
-    tree.syncComponentVisibility(component_id, true, true, { }, { });
+    tree.syncComponentVisibility(component_id, true, true);
     CHECK(tree.data(mesh_index, TreeModel::IsVisibleRole).toBool());
     for (int i = 0; i < tree.rowCount(mesh_index); ++i)
         CHECK(tree.data(tree.index(i, 0, mesh_index), TreeModel::IsVisibleRole).toBool());
@@ -608,9 +608,8 @@ TEST_CASE("TreeModel keeps count child order and numbers", "[TreeModel]")
     REQUIRE(other.isValid());
     CHECK(tree.data(other, TreeModel::NameRole).toString() == QStringLiteral("其他"));
     CHECK(tree.data(other, TreeModel::NumberRole).toInt() == 1);
-    tree.syncComponentVisibility(mesh_component_id, true, false, { VTK_EMPTY_CELL }, { });
-    CHECK_FALSE(tree.data(other, TreeModel::IsVisibleRole).toBool());
-    CHECK(tree.data(findCellTypeIndex(tree, faces, VTK_TRIANGLE), TreeModel::IsVisibleRole).toBool());
+    CHECK(tree.data(other, TreeModel::CanToggleVisibilityRole).toBool());
+    CHECK(tree.data(faces, TreeModel::CanToggleVisibilityRole).toBool());
     CHECK(tree.data(tree.index(1, 0, mesh_index), TreeModel::NodeTypeRole).toInt()
         == static_cast<int>(TreeNode::NodeType::D3));
     CHECK(tree.data(tree.index(1, 0, mesh_index), TreeModel::NumberRole).toString() == "1");
@@ -972,68 +971,41 @@ TEST_CASE("TreeModel reconciles cell types without replacing retained nodes", "[
     CHECK(resets == 0);
 }
 
-TEST_CASE("TreeModel updates ancestor tri-state after removing the visible cell type", "[TreeModel][mesh-types]")
+TEST_CASE("TreeModel offers cell commands for a hidden mesh without type visibility state", "[TreeModel][mesh-types]")
 {
     application();
-    bool independent_edge = false;
-    SECTION("face cells only") { }
-    SECTION("an independent line stays visible")
-    {
-        independent_edge = true;
-    }
     ModelLayer model;
     session::SessionQuery query(model);
     QModelQuery model_query(&query);
-    TreeModel tree;
-    tree.setModelQuery(&model_query);
     auto component = std::make_unique<ComponentData>();
-    component->mesh = makeTypedFaceMesh({ 3, 4 }, independent_edge);
+    component->mesh = makeTypedFaceMesh({ 3, 4 }, true);
     ComponentDatas components;
     components.push_back(std::move(component));
-    const Index model_id = model.addModel("type visibility", std::move(components));
+    const Index model_id = model.addModel("cell commands", std::move(components));
     const Index component_id = model.modelById(model_id)->componentIds().front();
+    TreeModel tree;
+    tree.setModelQuery(&model_query);
+    tree.syncComponentVisibility(component_id, false, false);
 
-    tree.requestRefresh();
-    REQUIRE(waitForCondition([&] { return tree.findIndexByNodeId(component_id, 1).isValid(); }));
-    tree.syncComponentVisibility(component_id, true, false, { 9 }, { });
-    const auto component_index = tree.findIndexByNodeId(component_id, 1);
-    const auto mesh_index = tree.index(0, 0, component_index);
-    const auto faces = tree.index(independent_edge ? 1 : 0, 0, mesh_index);
-    REQUIRE(tree.rowCount(faces) == 2);
-    CHECK(tree.data(findCellTypeIndex(tree, faces, 5), TreeModel::IsVisibleRole).toBool());
-    CHECK_FALSE(tree.data(findCellTypeIndex(tree, faces, 9), TreeModel::IsVisibleRole).toBool());
-    const std::array ancestors { faces, mesh_index, component_index };
-    std::array<bool, 3> notified { };
-    for (const auto& index : ancestors)
-        CHECK(tree.data(index, TreeModel::VisibilityStateRole).toInt() == Qt::PartiallyChecked);
-    QObject::connect(&tree, &QAbstractItemModel::dataChanged, &tree,
-        [&](const QModelIndex& first, const QModelIndex& last, const QList<int>& roles) {
-            if (!roles.contains(TreeModel::VisibilityStateRole))
-                return;
-            for (std::size_t i = 0; i < ancestors.size(); ++i) {
-                const auto& index = ancestors[i];
-                if (first.parent() == index.parent() && first.row() <= index.row() && index.row() <= last.row())
-                    notified[i] = true;
-            }
+    const auto mesh = tree.index(0, 0, tree.findIndexByNodeId(component_id, 1));
+    const auto lines = tree.index(0, 0, mesh);
+    const auto faces = tree.index(1, 0, mesh);
+    const auto triangle = findCellTypeIndex(tree, faces, VTK_TRIANGLE);
+    REQUIRE(triangle.isValid());
+    CHECK(tree.data(mesh, TreeModel::VisibilityStateRole).toInt() == Qt::Unchecked);
+
+    std::vector<std::array<int, 3>> requests;
+    QObject::connect(&tree, &TreeModel::meshCellVisibilityRequested, &tree,
+        [&](int id, int dimension, int type, bool visible) {
+            CHECK(id == component_id);
+            requests.push_back({ dimension, type, visible });
         });
 
-    // 总开关未变，删除唯一可见类型后仍必须通知父级状态；独立线不受面类型过滤影响。
-    auto component_operator = model.getComponentOperator(component_id);
-    REQUIRE(component_operator);
-    component_operator->replaceMesh(makeTypedFaceMesh({ 4 }, independent_edge));
-    model.flushNotifications();
-    tree.invalidateMeshCellTypeCounts(component_id);
-    tree.requestRefresh();
-    REQUIRE(waitForCondition([&] {
-        return tree.rowCount(faces) == 1 && !findCellTypeIndex(tree, faces, 5).isValid();
-    }));
-    CHECK(tree.data(faces, TreeModel::VisibilityStateRole).toInt() == Qt::Unchecked);
-    const int expected_state = independent_edge ? Qt::PartiallyChecked : Qt::Unchecked;
-    CHECK(tree.data(mesh_index, TreeModel::VisibilityStateRole).toInt() == expected_state);
-    CHECK(tree.data(component_index, TreeModel::VisibilityStateRole).toInt() == expected_state);
-    CHECK(notified[0]);
-    if (!independent_edge) {
-        CHECK(notified[1]);
-        CHECK(notified[2]);
-    }
+    // 命令仍可操作隐藏网格中的原始类型，树只等待整体开关回传。
+    CHECK(tree.data(triangle, TreeModel::CanToggleVisibilityRole).toBool());
+    REQUIRE(tree.requestVisibility(lines, false));
+    REQUIRE(tree.requestVisibility(triangle, true));
+    CHECK(requests == std::vector<std::array<int, 3>> { { 1, -1, 0 }, { 2, VTK_TRIANGLE, 1 } });
+    CHECK(tree.data(mesh, TreeModel::VisibilityStateRole).toInt() == Qt::Unchecked);
+    CHECK(tree.data(triangle, TreeModel::NumberRole).toInt() == 1);
 }

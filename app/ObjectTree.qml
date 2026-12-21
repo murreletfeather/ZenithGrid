@@ -201,7 +201,6 @@ Pane {
         }
     }
 
-    // 沿用基线入口，只有右键点中当前唯一选中的行时才提供单行命令。
     function openContextMenu(index) {
         const target = treeView.selectionModel.isSelected(index) ? selectedTarget() : null
         if (!target) {
@@ -477,6 +476,7 @@ Pane {
 
                 Image {
                     id: eyeIcon
+                    objectName: "objectTreeVisibilityEye"
                     visible: viewDelegate.model.canToggleVisibility
                     Layout.preferredWidth: 16
                     Layout.preferredHeight: 16
@@ -520,7 +520,7 @@ Pane {
                 cursorShape: treeMouseArea._overEye ? Qt.PointingHandCursor : Qt.ArrowCursor
 
                 onClicked: (mouse) => {
-                    if (treeMouseArea._overEye) {
+                    if (viewDelegate.model.canToggleVisibility && mouse.x >= treeMouseArea.mapFromItem(eyeIcon, 0, 0).x) {
                         if (mouse.button === Qt.RightButton)
                             return
                         let idx = treeModel.findIndexByNodeId(viewDelegate.model.nodeId, viewDelegate.depth)

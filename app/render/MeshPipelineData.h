@@ -11,7 +11,6 @@
 #include <map>
 #include <memory>
 #include <optional>
-#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -48,9 +47,16 @@ struct MeshDataSnapshot {
     /** @brief 本次生成快照时是否重建可见网格输出；缓存重放不依据此标记。 */
     bool mesh_outputs_rebuilt { false };
     bool visible { true };
-    bool edges_visible { true };
-    std::set<int> hidden_face_types;
-    std::set<int> hidden_solid_types;
+    // 隐藏列表按各维度的原始单元 ID 排序。
+    std::vector<vtkIdType> hidden_edge_ids;
+    std::vector<vtkIdType> hidden_face_ids;
+    std::vector<vtkIdType> hidden_solid_ids;
+
+    /** @brief 检查是否存在局部隐藏的网格单元。 */
+    bool hasHiddenCells() const
+    {
+        return !hidden_edge_ids.empty() || !hidden_face_ids.empty() || !hidden_solid_ids.empty();
+    }
     MeshClipPlane clip;
     std::optional<ScalarDisplayConfig> scalar_config;
     std::shared_ptr<const MeshData> source;
@@ -71,25 +77,27 @@ public:
     MeshPipelineData();
     ~MeshPipelineData();
 
-    /** @brief 捕获自持的原始网格并重置旧面隐藏，保留整体开关与裁剪参数。 */
+    /** @brief 捕获自持的原始网格并重置旧单元隐藏，保留整体开关与裁剪参数。 */
     void loadModelData(const MeshDataVtk& data);
     /** @brief 更新整体网格开关，不改变隐藏集合。 */
     void setVisibility(bool visible);
-    /** @brief 设置网格类型开关；type=-1 控制整个维度，1D 只支持整组显隐，保留人工隐藏和裁剪。 */
-    void setCellTypeVisibility(int dimension, int type, bool visible);
-    /** @brief 恢复所有单元类型，不改变手动面隐藏集合。 */
-    void showAllCellTypes();
+    /** @brief 批量显示或隐藏匹配的原始单元；type=-1 匹配整个维度，返回显隐是否变化。 */
+    bool setCellTypeVisibility(int dimension, int type, bool visible);
+    /** @brief 清空边、面、体的局部隐藏记录。 */
+    void showAllCells();
+    /** @brief 从原始单元隐藏 ID 统计各类型的隐藏数量。 */
+    std::map<int, Index> hiddenCellTypeCounts(int dimension) const;
     /** @brief 查询数据侧整体网格开关。 */
     bool isVisibilityEnabled() const { return visible_; }
-    /** @brief 隐藏有效的原始面 ID，累积并去重。 */
-    void hideFaces(const std::vector<vtkIdType>& face_ids);
-    /** @brief 恢复指定原始面；整体关闭时仅显示指定面。 */
-    void showFaces(const std::vector<vtkIdType>& face_ids);
+    /** @brief 隐藏有效的原始面 ID，返回显隐是否变化。 */
+    bool hideFaces(const std::vector<vtkIdType>& face_ids);
+    /** @brief 恢复指定原始面；整体关闭时仅显示指定面，返回显隐是否变化。 */
+    bool showFaces(const std::vector<vtkIdType>& face_ids);
     /** @brief 仅保留指定原始面，不改变同组件其他渲染对象的样式。 */
     void isolateFaces(const std::vector<vtkIdType>& face_ids);
-    /** @brief 恢复全部人工隐藏面并结束面隔离。 */
+    /** @brief 恢复全部隐藏面并结束面隔离。 */
     void showAllFaces();
-    /** @brief 反转网格总开关或手动隐藏的面，保留类型过滤和裁剪，返回网格总开关。 */
+    /** @brief 沿用现有总开关及逐面反转范围，返回网格总开关。 */
     bool reverseVisibility();
     /** @brief 复制调用线程中的裁剪平面参数，nullptr 表示停用。 */
     void setClipPlane(vtkPlane* plane);
@@ -119,15 +127,14 @@ private:
     vtkSmartPointer<vtkPolyData> edge_data_;
     vtkSmartPointer<vtkUnstructuredGrid> solid_data_;
     std::shared_ptr<MeshDataSnapshot> prepared_;
+    std::vector<vtkIdType> hidden_edge_ids_;
     std::vector<vtkIdType> hidden_face_ids_;
-    std::set<int> hidden_face_types_;
-    std::set<int> hidden_solid_types_;
+    std::vector<vtkIdType> hidden_solid_ids_;
     MeshClipPlane clip_;
     // 值域缓存属于本次源数据；筛选仅保存条件，不修改原始属性和连通性。
     std::map<std::string, std::optional<std::array<double, 2>>> scalar_ranges_;
     std::optional<ScalarDisplayConfig> scalar_config_;
     bool visible_ { true };
-    bool edges_visible_ { true };
     bool dirty_ { true };
     std::uint64_t generation_ { };
     std::uint64_t revision_ { };

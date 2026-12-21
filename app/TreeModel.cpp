@@ -173,8 +173,7 @@ QVariant TreeModel::data(const QModelIndex& index, int role) const
         return node->nodeType == TreeNode::NodeType::Model
             || node->nodeType == TreeNode::NodeType::Component
             || node->nodeType == TreeNode::NodeType::Mesh
-            || node->nodeType == TreeNode::NodeType::Geometry
-            || meshDimension(*node) > 0;
+            || node->nodeType == TreeNode::NodeType::Geometry || meshDimension(*node) > 0;
 
     case ComponentIdRole: {
         TreeNode* cur = node;
@@ -436,10 +435,6 @@ bool TreeModel::syncSubNodes(TreeNode* node, bool notify)
             visible = sub.mesh;
         else if (child->nodeType == TreeNode::NodeType::Geometry)
             visible = sub.geometry;
-        else if (child->nodeType == TreeNode::NodeType::D1)
-            visible = node->isVisible && sub.edges;
-        else if (child->nodeType == TreeNode::NodeType::CellType)
-            visible = node->isVisible && !isCellTypeHidden(component_id, meshDimension(*node), child->cellType);
         if (child->isVisible != visible) {
             child->isVisible = visible;
             if (notify)
@@ -457,7 +452,7 @@ bool TreeModel::syncSubNodes(TreeNode* node, bool notify)
         node->isVisible = node->children.isEmpty() ? (sub.mesh || sub.geometry) : any_visible;
     }
 
-    // 布尔显隐可能不变而三态变化（例如只剩部分子类型可见），父行也必须刷新。
+    // 布尔显隐可能不变而三态变化，父行也必须刷新。
     if (visibilityState(node) != old_state) {
         if (notify)
             notifyNodeData(node, { IsVisibleRole, VisibilityStateRole });
@@ -466,19 +461,26 @@ bool TreeModel::syncSubNodes(TreeNode* node, bool notify)
     return changed;
 }
 
-bool TreeModel::isCellTypeHidden(Index component_id, int dimension, int cell_type) const
-{
-    const auto& sub = subVisibility(component_id);
-    const auto& hidden = dimension == 2 ? sub.hidden_faces : sub.hidden_solids;
-    return hidden.contains(cell_type);
-}
-
 int TreeModel::visibilityState(const TreeNode* node) const
 {
     if (!node)
         return Qt::Unchecked;
-    if (node->children.isEmpty())
-        return node->isVisible ? Qt::Checked : Qt::Unchecked;
+    if (node->children.isEmpty()) {
+        if (!node->isVisible)
+            return Qt::Unchecked;
+        if (const int dimension = meshDimension(*node); dimension > 0) {
+            const auto* component = node->parent;
+            while (component && component->nodeType != TreeNode::NodeType::Component)
+                component = component->parent;
+            if (component) {
+                const auto counts = subVisibility(component->nodeId).hidden_counts.value(dimension - 1).toMap();
+                const auto hidden = counts.value(QString::number(node->cellType)).toInt();
+                if (hidden > 0)
+                    return hidden >= node->number.toInt() ? Qt::Unchecked : Qt::PartiallyChecked;
+            }
+        }
+        return Qt::Checked;
+    }
 
     bool any_visible = false;
     bool all_visible = true;
@@ -791,7 +793,6 @@ void TreeModel::syncCountChildren(TreeNode* node, std::span<const CountChildSpec
 
 void TreeModel::syncMeshNode(TreeNode* node, const MeshNodeInfo& info)
 {
-    const int old_visibility = visibilityState(node);
     const QString number = QString::number(info.edge_count + info.face_count + info.solid_count);
     if (node->number != number) {
         node->number = number;
@@ -812,18 +813,12 @@ void TreeModel::syncMeshNode(TreeNode* node, const MeshNodeInfo& info)
             syncCellTypeChildren(group, types);
         }
     }
-    const int before_sync = visibilityState(node);
     syncSubNodes(node, true);
-    const int visibility = visibilityState(node);
-    if (visibility != old_visibility && visibility == before_sync)
-        notifyNodeData(node, { IsVisibleRole, VisibilityStateRole });
 }
 
 void TreeModel::syncCellTypeChildren(TreeNode* group, const std::map<int, Index>& type_counts)
 {
-    const int old_visibility = visibilityState(group);
     const int dimension = meshDimension(*group);
-    const Index component_id = data(indexOfNode(group), ComponentIdRole).toInt();
     // 删除已不存在的类型，保留节点仍按类型号排列。
     const auto existing = group->children;
     for (auto* child : existing) {
@@ -841,7 +836,7 @@ void TreeModel::syncCellTypeChildren(TreeNode* group, const std::map<int, Index>
             created->nodeId = next_fake_id_--;
             created->nodeType = TreeNode::NodeType::CellType;
             created->cellType = type;
-            created->isVisible = group->isVisible && !isCellTypeHidden(component_id, dimension, type);
+            created->isVisible = group->isVisible;
             insertChildNode(group, row, created);
         } else if (child->number != number) {
             child->number = number;
@@ -849,8 +844,6 @@ void TreeModel::syncCellTypeChildren(TreeNode* group, const std::map<int, Index>
         }
         ++row;
     }
-    if (visibilityState(group) != old_visibility)
-        notifyNodeData(group, { IsVisibleRole, VisibilityStateRole });
 }
 
 void TreeModel::syncGeometryNode(TreeNode* node, const GeometryNodeInfo& info)
@@ -877,7 +870,7 @@ void TreeModel::flushPendingRefresh()
 
 bool TreeModel::requestVisibility(const QModelIndex& idx, bool visible)
 {
-    if (!idx.isValid() || !data(idx, CanToggleVisibilityRole).toBool())
+    if (!idx.isValid() || idx.model() != this)
         return false;
     const auto* target = getNode(idx);
     const int component_id = data(idx, ComponentIdRole).toInt();
@@ -885,6 +878,8 @@ bool TreeModel::requestVisibility(const QModelIndex& idx, bool visible)
         emit meshCellVisibilityRequested(component_id, dimension, target->cellType, visible);
         return true;
     }
+    if (!data(idx, CanToggleVisibilityRole).toBool())
+        return false;
     const int object_id = target->nodeType == TreeNode::NodeType::Model ? target->nodeId : component_id;
     emit visibilityRequested(static_cast<int>(target->nodeType), object_id, visible);
     return true;
@@ -901,25 +896,46 @@ void TreeModel::invalidateMeshCellTypeCounts(Index component_id)
     mesh_cell_type_counts_.erase(component_id);
 }
 
-void TreeModel::syncComponentVisibility(Index component_id, bool mesh_visible, bool geometry_visible,
-    const QVariantList& hidden_faces, const QVariantList& hidden_solids, bool edges_visible)
+void TreeModel::syncComponentVisibility(Index component_id, bool mesh_visible, bool geometry_visible)
 {
     if (component_id < 0 || (modelQuery_ && !modelQuery_->hasComponent(component_id)))
         return;
 
-    // 先保存完整结果，避免对象树看到总开关和过滤状态分两次更新的中间态。
     auto& sub = sub_visibility_[component_id];
-    sub = { mesh_visible, geometry_visible, edges_visible, { }, { } };
-    for (const auto& type : hidden_faces)
-        sub.hidden_faces.insert(type.toInt());
-    for (const auto& type : hidden_solids)
-        sub.hidden_solids.insert(type.toInt());
+    sub.mesh = mesh_visible;
+    sub.geometry = geometry_visible;
     const auto it = component_lookup_.find(component_id);
     if (it == component_lookup_.end())
         return; // 节点尚未入树：保留管线回传，结构同步创建后再应用。
 
     if (syncSubNodes(it->second, true))
         notifyAncestors(it->second);
+}
+
+void TreeModel::syncMeshCellVisibility(Index component_id, const QVariantList& hidden_counts)
+{
+    if (component_id < 0 || (modelQuery_ && !modelQuery_->hasComponent(component_id)))
+        return;
+    auto& counts = sub_visibility_[component_id].hidden_counts;
+    if (counts == hidden_counts)
+        return;
+    counts = hidden_counts;
+
+    const auto it = component_lookup_.find(component_id);
+    if (it == component_lookup_.end())
+        return;
+    auto* mesh = findChildOfType(it->second, TreeNode::NodeType::Mesh);
+    if (!mesh)
+        return;
+
+    // 叶节点和祖先的眼睛都由当前隐藏数量派生，统一通知界面刷新。
+    const auto notify = [this](auto&& self, TreeNode* node) -> void {
+        notifyNodeData(node, { IsVisibleRole, VisibilityStateRole });
+        for (auto* child : node->children)
+            self(self, child);
+    };
+    notify(notify, mesh);
+    notifyAncestors(mesh);
 }
 
 QModelIndex TreeModel::findIndexByNodeId(int nodeId, int depth) const

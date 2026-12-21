@@ -136,12 +136,12 @@ TEST_CASE("Mesh reload preserves non-scalar rendering and explicit scalar cancel
     glyph_mapper->Update();
     const auto all_glyph_points = glyph_mapper->GetInput()->GetNumberOfPoints();
     REQUIRE(all_glyph_points > 0);
-    // 三个三角形先隐藏。重载前后的第一份箭头输出都只含两个四边形。
+    // 重载前只画两个四边形的箭头，源网格换代后清除旧隐藏 ID。
     viewport.item.setMeshCellVisibility(7, 2, VTK_TRIANGLE, false);
     viewport.flush();
     glyph_mapper->Update();
     REQUIRE(glyph_mapper->GetInput()->GetNumberOfPoints() * 5 == all_glyph_points * 2);
-    const double old_min_x = glyph_mapper->GetInput()->GetBounds()[0];
+    const double old_center_x = attributes.getFaceGlyphInput("f_normal_3")->GetBounds()[0];
     for (auto& point : mesh.vertex_positions_)
         point[0] += 10.0;
     mesh.face_attributes_.at("f_normal_3")[2] = 2.0;
@@ -149,8 +149,8 @@ TEST_CASE("Mesh reload preserves non-scalar rendering and explicit scalar cancel
     viewport.flush();
     REQUIRE(attributes.getGlyph3DActor()->GetVisibility());
     glyph_mapper->Update();
-    CHECK(glyph_mapper->GetInput()->GetNumberOfPoints() * 5 == all_glyph_points * 2);
-    CHECK(glyph_mapper->GetInput()->GetBounds()[0] == Catch::Approx(old_min_x + 10.0));
+    CHECK(glyph_mapper->GetInput()->GetNumberOfPoints() == all_glyph_points);
+    CHECK(attributes.getFaceGlyphInput("f_normal_3")->GetBounds()[0] == Catch::Approx(old_center_x + 10.0));
     // 四边形 0 的新向量朝 +Z、长度为 2，沿用当前缩放 2.5 后高度应为 5。
     CHECK(glyph_mapper->GetInput()->GetBounds()[5] == Catch::Approx(5.0));
     viewport.item.setMeshCellVisibility(7, 2, -1, false);
@@ -463,9 +463,10 @@ TEST_CASE("Viewport mesh type visibility preserves selection and updates highlig
     SECTION("hiding triangles keeps original face IDs and updates the highlights") {
         auto mixed = mesh.clone();
         mixed->vertex_positions_.insert(mixed->vertex_positions_.end(),
-            { { 4, 0, 0 }, { 5, 0, 0 }, { 5, 1, 0 }, { 4, 1, 0 } });
-        mixed->face_vertices_.insert(mixed->face_vertices_.end(), { 5, 6, 7, 8 });
-        mixed->face_vertices_offset_.push_back(7);
+            { { 4, 0, 0 }, { 5, 0, 0 }, { 5, 1, 0 }, { 4, 1, 0 },
+                { 6, 0, 0 }, { 7, 0, 0 }, { 6, 1, 0 } });
+        mixed->face_vertices_.insert(mixed->face_vertices_.end(), { 5, 6, 7, 8, 9, 10, 11 });
+        mixed->face_vertices_offset_.insert(mixed->face_vertices_offset_.end(), { 7, 10 });
         viewport.item.loadMeshData(component_id, MakeMeshDataVtk(*mixed));
 
         constexpr Index other_id = 8;
@@ -496,9 +497,12 @@ TEST_CASE("Viewport mesh type visibility preserves selection and updates highlig
         CHECK(ids == std::vector<Index> { 0, 0, 1 });
         CHECK(highlighted->GetNumberOfCells() == 3);
 
-        // 视口逐面隐藏仍使用这次选择中的原始面 ID。
-        viewport.item.hideSelectedFaces();
+        // 再次批量隐藏后，逐面恢复只恢复仍在选区中的三角面。
+        setTypeVisible(2, VTK_TRIANGLE, false);
+        viewport.item.showSelectedFaces();
         viewport.flush();
+        QCoreApplication::processEvents();
+        CHECK(selectionIds().empty());
         const auto actor = scene->mesh_actor_manager_->getComponentActor(component_id);
         const auto other_actor = scene->mesh_actor_manager_->getComponentActor(other_id);
         REQUIRE(actor);
@@ -507,8 +511,8 @@ TEST_CASE("Viewport mesh type visibility preserves selection and updates highlig
         auto* other_faces = AttributeOperator(other_actor.get()).getFaceMapper();
         kept_face->Update();
         other_faces->Update();
-        CHECK(kept_face->GetInput()->GetNumberOfCells() == 0);
-        CHECK(other_faces->GetInput()->GetNumberOfCells() == 0);
+        CHECK(kept_face->GetInput()->GetNumberOfCells() == 2);
+        CHECK(other_faces->GetInput()->GetNumberOfCells() == 1);
     }
 
     SECTION("hiding a solid type preserves both selected volumes and only hides its highlight") {

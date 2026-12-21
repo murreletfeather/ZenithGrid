@@ -7,7 +7,6 @@
 #include <QVector>
 #include <QtQml/qqmlregistration.h>
 #include <map>
-#include <set>
 #include <span>
 #include <unordered_map>
 #include <utility>
@@ -84,7 +83,7 @@ public:
     Q_INVOKABLE bool refresh();
     //! @brief 所有数据/结构通知的唯一入口，经 50ms 定时器合并后统一对账。
     Q_INVOKABLE void requestRefresh();
-    //! @brief 只发送节点显隐意图；展示状态由管线回传后更新。
+    //! @brief 发送整体显隐或按类型批量显隐请求。
     Q_INVOKABLE bool requestVisibility(const QModelIndex& idx, bool visible);
     Q_INVOKABLE QModelIndex findIndexByNodeId(int nodeId, int depth) const;
     //! @brief 按输入顺序批量查找组件行，未入树的组件返回无效索引。
@@ -99,13 +98,11 @@ public:
      * @param component_id 组件 id；组件尚未入树时只保存，结构同步创建后应用
      * @param mesh_visible 网格总开关
      * @param geometry_visible 几何总开关
-     * @param hidden_faces 隐藏的原始面单元类型
-     * @param hidden_solids 隐藏的原始体单元类型
-     * @param edges_visible 独立边的维度开关
      * @note 这是显隐状态唯一写入点；对象树的用户入口只发请求。
      */
-    Q_INVOKABLE void syncComponentVisibility(Index component_id, bool mesh_visible, bool geometry_visible,
-        const QVariantList& hidden_faces, const QVariantList& hidden_solids, bool edges_visible = true);
+    Q_INVOKABLE void syncComponentVisibility(Index component_id, bool mesh_visible, bool geometry_visible);
+    /** @brief 更新由原始单元隐藏 ID 派生的眼睛状态。 */
+    Q_INVOKABLE void syncMeshCellVisibility(Index component_id, const QVariantList& hidden_counts);
 
     QObject* getModelQuery() const { return modelQuery_; }
     /** @brief 更换查询时清理统计与显隐副本；相同查询保留节点和管线回传。 */
@@ -145,13 +142,11 @@ private:
         int component_count = 0;
         QVector<ComponentNodeInfo> components;
     };
-    //! @brief GUI 管线回传的组件总开关与类型过滤。
+    //! @brief GUI 管线回传的组件总开关。
     struct SubVisibility {
         bool mesh = true;
         bool geometry = true;
-        bool edges = true;
-        std::set<int> hidden_faces;
-        std::set<int> hidden_solids;
+        QVariantList hidden_counts;
     };
 
     static int meshChildCount(const MeshNodeInfo& info, TreeNode::NodeType type);
@@ -160,8 +155,6 @@ private:
     TreeNode* getNode(const QModelIndex& index) const;
     /** @brief 按组件保存的管线开关递归同步子节点展示状态，返回是否发生变化。 */
     bool syncSubNodes(TreeNode* node, bool notify);
-    /** @brief 读取管线回传的类型过滤，不修改显隐状态或创建缓存项。 */
-    bool isCellTypeHidden(Index component_id, int dimension, int cell_type) const;
     /** @brief 聚合节点的全显、部分显示和全隐状态。 */
     int visibilityState(const TreeNode* node) const;
     /** @brief 只通知祖先节点，不重复发送已单独处理的子树。 */

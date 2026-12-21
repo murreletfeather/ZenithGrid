@@ -144,12 +144,12 @@ void EdgeSelectorHighlight::enableHighlight()
     }
 
     std::unordered_set<std::pair<vtkIdType, vtkIdType>, EdgePairHash> hidden;
-    if (select_op_.hasHiddenCellTypes()) {
+    if (select_op_.hasHiddenCells()) {
         for (const auto& edge : selections_)
             hidden.insert(std::minmax(edge.endpoints[0], edge.endpoints[1]));
 
         // 可见网格仍引用的端点对可以高亮，原选区始终保留。
-        for (auto* poly : select_op_.cellTypeSelectionData()) {
+        for (auto* poly : select_op_.visibleSelectionData()) {
             if (!poly || hidden.empty())
                 continue;
             auto* original_ids = vtkIdTypeArray::SafeDownCast(poly->GetPointData()->GetArray("vtkOriginalPointIds"));

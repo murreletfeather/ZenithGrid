@@ -6,7 +6,6 @@
 #include "MeshPipelineData.h"
 #include <catch2/catch_test_macros.hpp>
 #include <limits>
-#include <set>
 #include <stdexcept>
 #include <vtkCellData.h>
 #include <vtkCellType.h>
@@ -122,18 +121,31 @@ TEST_CASE("Mesh cell types compose with scalar ranges using original cell identi
         CHECK(ids->GetValue(0) == 3);
         CHECK(pipeline.scalarRange("value") == std::array { 0.0, 4.0 });
 
-        // 重载沿用 develop 的管线实例，类型和范围条件均保留，人工隐藏按既有契约清空。
+        // 换代清空所有旧单元隐藏 ID，已应用的标量范围仍生效。
         pipeline.loadModelData(MakeMeshDataVtk(mesh));
         const auto reloaded = pipeline.createSnapshot();
-        CHECK(reloaded->hidden_face_types == std::set<int> { VTK_TRIANGLE });
+        CHECK_FALSE(reloaded->hasHiddenCells());
         REQUIRE(reloaded->scalar_config);
         CHECK(reloaded->scalar_config->display == filtered->scalar_config->display);
-        CHECK(reloaded->visible_faces->GetNumberOfCells() == 1);
-        pipeline.setCellTypeVisibility(2, VTK_TRIANGLE, true);
-        CHECK(pipeline.createSnapshot()->visible_faces->GetNumberOfCells() == 4);
+        CHECK(reloaded->visible_faces->GetNumberOfCells() == 4);
+        CHECK_FALSE(pipeline.setCellTypeVisibility(2, VTK_TRIANGLE, true));
         pipeline.setScalarConfig(std::nullopt);
         CHECK(pipeline.createSnapshot()->visible_faces->GetNumberOfCells() == 5);
         CHECK(filtered->visible_faces->GetNumberOfCells() == 1);
+    }
+
+    SECTION("hiding 1D clears the filtered lines and restoring 1D keeps the range")
+    {
+        pipeline.setScalarConfig(ScalarDisplayConfig { "edge_value", { }, std::array { 4.0, 4.0 } });
+        REQUIRE(pipeline.createSnapshot()->visible_edges->GetNumberOfCells() == 1);
+        REQUIRE(pipeline.setCellTypeVisibility(1, -1, false));
+        CHECK(pipeline.createSnapshot()->visible_edges->GetNumberOfCells() == 0);
+        REQUIRE(pipeline.setCellTypeVisibility(1, -1, true));
+        const auto restored = pipeline.createSnapshot();
+        REQUIRE(restored->visible_edges->GetNumberOfCells() == 1);
+        auto* ids = vtkIdTypeArray::SafeDownCast(restored->visible_edges->GetCellData()->GetArray("vtkOriginalCellIds"));
+        REQUIRE(ids);
+        CHECK(ids->GetValue(0) == 4);
     }
 
     SECTION("Solid types filter the range result without replacing original IDs")
@@ -149,7 +161,7 @@ TEST_CASE("Mesh cell types compose with scalar ranges using original cell identi
         for (vtkIdType id = 0; id < ids->GetNumberOfValues(); ++id)
             CHECK(ids->GetValue(id) == 1);
         CHECK(typed->solid_internal_edges->GetNumberOfCells() == 9);
-        // 改变范围不重建内部边线缓存；内部边线仅受原始数据和类型条件影响。
+        // 改变范围不重建内部边线缓存；内部线框由原始体和隐藏 ID 决定。
         pipeline.setScalarConfig(ScalarDisplayConfig { "solid_value", { }, std::array { 0.0, 0.0 } });
         const auto empty = pipeline.createSnapshot();
         CHECK(empty->solid_surface->GetNumberOfCells() == 0);

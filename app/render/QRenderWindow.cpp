@@ -635,14 +635,14 @@ void QRenderWindow::applyFaceOperation(FaceOperation operation, const std::vecto
     if (operation == FaceOperation::Hide || operation == FaceOperation::Show) {
         for (const auto& [id, faces] : valid_faces) {
             auto& pipeline = *mesh_pipeline_data_.at(id);
-            if (operation == FaceOperation::Hide)
-                pipeline.hideFaces(faces);
-            else {
-                pipeline.showFaces(faces);
-                notifications.push_back(id);
-            }
+            const bool changed = operation == FaceOperation::Hide ? pipeline.hideFaces(faces) : pipeline.showFaces(faces);
+            if (!changed)
+                continue;
+            notifications.push_back(id);
             publish_mesh(id);
         }
+        if (snapshots.empty())
+            return;
     } else if (operation == FaceOperation::Isolate) {
         // 面隔离仅作用于选择携带的组件，不改变其他组件及几何的显隐。
         for (const auto& [id, faces] : valid_faces) {
@@ -654,8 +654,7 @@ void QRenderWindow::applyFaceOperation(FaceOperation operation, const std::vecto
         for (auto& [id, pipeline] : mesh_pipeline_data_) {
             if (pipeline->generation() == 0)
                 continue;
-            pipeline->showAllFaces();
-            pipeline->showAllCellTypes();
+            pipeline->showAllCells();
             pipeline->setVisibility(true);
             notifications.push_back(id);
             publish_mesh(id);
@@ -782,10 +781,8 @@ void QRenderWindow::applyMeshVisibility(Index component_id, bool visibility)
     if (!pipeline)
         pipeline = std::make_unique<MeshPipelineData>();
     pipeline->setVisibility(visibility);
-    if (visibility) {
-        pipeline->showAllFaces();
-        pipeline->showAllCellTypes();
-    }
+    if (visibility)
+        pipeline->showAllCells();
     // 未加载时只保存 GUI 意图，由首次有效快照携带。
     if (pipeline->generation() != 0)
         publishMeshVisibilityUpdate(component_id);
@@ -795,8 +792,7 @@ void QRenderWindow::publishMeshVisibilityUpdate(Index component_id, bool preserv
 {
     const auto previous = mesh_snapshots_.at(component_id);
     const auto snapshot = mesh_pipeline_data_.at(component_id)->createSnapshot();
-    const bool edges_changed = snapshot->edges_visible != previous->edges_visible;
-    if (!snapshot->mesh_outputs_rebuilt && !edges_changed && snapshot->visible == previous->visible)
+    if (!snapshot->mesh_outputs_rebuilt && snapshot->visible == previous->visible)
         return;
 
     mesh_snapshots_[component_id] = snapshot;
@@ -890,33 +886,31 @@ void QRenderWindow::publishComponentVisibility(Index component_id)
 {
     const auto mesh = mesh_snapshots_.find(component_id);
     const auto geometry = geometry_visibility_.find(component_id);
-    QVariantList hidden_faces, hidden_solids;
-    if (mesh != mesh_snapshots_.end()) {
-        for (int type : mesh->second->hidden_face_types)
-            hidden_faces.push_back(type);
-        for (int type : mesh->second->hidden_solid_types)
-            hidden_solids.push_back(type);
-    }
     emit componentVisibilityChanged(component_id, mesh != mesh_snapshots_.end() && mesh->second->visible,
-        geometry != geometry_visibility_.end() && geometry->second, hidden_faces, hidden_solids,
-        mesh != mesh_snapshots_.end() && mesh->second->edges_visible);
+        geometry != geometry_visibility_.end() && geometry->second);
+
+    QVariantList hidden_counts;
+    const auto pipeline = mesh_pipeline_data_.find(component_id);
+    for (int dimension = 1; dimension <= 3; ++dimension) {
+        QVariantMap counts;
+        if (pipeline != mesh_pipeline_data_.end()) {
+            for (const auto& [type, count] : pipeline->second->hiddenCellTypeCounts(dimension))
+                counts.insert(QString::number(type), count);
+        }
+        hidden_counts.push_back(counts);
+    }
+    emit meshCellVisibilityChanged(component_id, hidden_counts);
 }
 
 void QRenderWindow::setMeshCellVisibility(Index component_id, int dimension, int cell_type, bool visible)
 {
     const auto found = mesh_pipeline_data_.find(component_id);
-    if (found == mesh_pipeline_data_.end() || found->second->generation() == 0
-        || dimension < 1 || dimension > 3 || cell_type < -1 || cell_type > 255 || (dimension == 1 && cell_type != -1))
+    if (found == mesh_pipeline_data_.end())
         return;
     auto& pipeline = *found->second;
-    // 从整体隐藏状态打开子节点时，只恢复指定范围，不能顺带显示其他类型。
-    if (visible && !pipeline.isVisibilityEnabled()) {
-        for (int dim = 1; dim <= 3; ++dim)
-            pipeline.setCellTypeVisibility(dim, -1, false);
-    }
-    pipeline.setCellTypeVisibility(dimension, cell_type, visible);
-    if (visible)
-        pipeline.setVisibility(true);
+    if (!pipeline.setCellTypeVisibility(dimension, cell_type, visible))
+        return;
+
     publishMeshVisibilityUpdate(component_id, true);
     publishComponentVisibility(component_id);
 }

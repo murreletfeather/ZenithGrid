@@ -1,6 +1,7 @@
 #include "MeshActorSelectOp.h"
 #include "MeshActor.h"
 
+#include <algorithm>
 #include <unordered_set>
 #include <vtkDataSetAttributes.h>
 #include <vtkExtractSelection.h>
@@ -70,13 +71,13 @@ bool MeshActorSelectOp::isVisible() const
     return mesh_actor_->isVisible();
 }
 
-bool MeshActorSelectOp::hasHiddenCellTypes() const
+bool MeshActorSelectOp::hasHiddenCells() const
 {
     const auto& data = mesh_actor_->data_snapshot_;
-    return data && (!data->edges_visible || !data->hidden_face_types.empty() || !data->hidden_solid_types.empty());
+    return data && data->hasHiddenCells();
 }
 
-std::array<vtkPolyData*, 3> MeshActorSelectOp::cellTypeSelectionData() const
+std::array<vtkPolyData*, 3> MeshActorSelectOp::visibleSelectionData() const
 {
     const auto& mesh = *mesh_actor_;
     // 普通样式的体表面已应用裁剪和标量范围，只有内部线框样式才使用提边结果。
@@ -87,13 +88,13 @@ std::array<vtkPolyData*, 3> MeshActorSelectOp::cellTypeSelectionData() const
 
 vtkSmartPointer<vtkIdTypeArray> MeshActorSelectOp::visibleVertexIds(vtkIdTypeArray* ids) const
 {
-    if (!hasHiddenCellTypes() || ids->GetNumberOfValues() == 0)
+    if (!hasHiddenCells() || ids->GetNumberOfValues() == 0)
         return ids;
     const auto* selected = ids->GetPointer(0);
     std::unordered_set<vtkIdType> hidden(selected, selected + ids->GetNumberOfValues());
 
     // 可见单元可能与隐藏单元共用坐标表，只有被可见连通性引用的点才保留。
-    for (auto* poly : cellTypeSelectionData()) {
+    for (auto* poly : visibleSelectionData()) {
         if (!poly)
             continue;
         auto* original_ids = vtkIdTypeArray::SafeDownCast(poly->GetPointData()->GetArray("vtkOriginalPointIds"));
@@ -116,13 +117,14 @@ vtkSmartPointer<vtkIdTypeArray> MeshActorSelectOp::visibleVertexIds(vtkIdTypeArr
 vtkSmartPointer<vtkIdTypeArray> MeshActorSelectOp::visibleSolidIds(vtkIdTypeArray* ids) const
 {
     const auto& mesh = *mesh_actor_;
-    if (!mesh.data_snapshot_ || mesh.data_snapshot_->hidden_solid_types.empty())
+    if (!mesh.data_snapshot_ || mesh.data_snapshot_->hidden_solid_ids.empty())
         return ids;
 
-    // 体选择使用原始单元 ID，只在高亮输入上应用体类型过滤。
+    // 只过滤高亮输入，保留原始体选区。
+    const auto& hidden = mesh.data_snapshot_->hidden_solid_ids;
     return visibleIds(*ids, [&](vtkIdType id) {
         return id >= 0 && id < mesh.solid_data_->GetNumberOfCells()
-            && !mesh.data_snapshot_->hidden_solid_types.contains(mesh.solid_data_->GetCellType(id));
+            && !std::binary_search(hidden.begin(), hidden.end(), id);
     });
 }
 
