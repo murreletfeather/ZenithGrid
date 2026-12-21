@@ -100,12 +100,46 @@ precess_test_link_libraries(TestMeshFaceHiding vtkPart TestDeps
 )
 vtk_module_autoinit(TARGETS TestMeshFaceHiding MODULES VTK::RenderingOpenGL2 VTK::InteractionStyle VTK::CommonColor VTK::RenderingCore VTK::RenderingUI VTK::FiltersGeometry VTK::FiltersExtraction)
 
+# TestGeometrySolidBoxSelection（回归：穿透体框选同组件多实体归并去重）
+precess_add_test(TestGeometrySolidBoxSelection TestGeometrySolidBoxSelection.cpp)
+precess_test_link_libraries(TestGeometrySolidBoxSelection vtkPart TestDeps spdlog::spdlog
+    VTK::RenderingCore VTK::RenderingUI VTK::RenderingOpenGL2
+)
+vtk_module_autoinit(TARGETS TestGeometrySolidBoxSelection MODULES VTK::RenderingCore VTK::RenderingUI VTK::RenderingOpenGL2)
+
+# TestComponentPenetratingSelection（回归：组件穿透框选命中前后层并遵守可见性）
+precess_add_test(TestComponentPenetratingSelection TestComponentPenetratingSelection.cpp)
+precess_test_link_libraries(TestComponentPenetratingSelection vtkPart TestDeps spdlog::spdlog
+    VTK::RenderingCore VTK::RenderingUI VTK::RenderingOpenGL2
+)
+vtk_module_autoinit(TARGETS TestComponentPenetratingSelection MODULES VTK::RenderingCore VTK::RenderingUI VTK::RenderingOpenGL2)
+
+# TestPenetratingSelection（回归：穿透框选经过真实数据路径的命中与编号还原）
+precess_add_test(TestPenetratingSelection TestPenetratingSelection.cpp)
+precess_test_link_libraries(TestPenetratingSelection vtkPart TestDeps spdlog::spdlog
+    VTK::InteractionStyle VTK::CommonColor VTK::RenderingCore VTK::RenderingUI VTK::RenderingOpenGL2 VTK::FiltersGeometry
+)
+vtk_module_autoinit(TARGETS TestPenetratingSelection MODULES VTK::InteractionStyle VTK::CommonColor VTK::RenderingCore VTK::RenderingUI VTK::RenderingOpenGL2 VTK::FiltersGeometry)
+
+# TestFrustumPolyhedron（探针：VTK_POLYHEDRON 与六面体的视锥部分相交一致性）
+precess_add_test(TestFrustumPolyhedron TestFrustumPolyhedron.cpp)
+precess_test_link_libraries(TestFrustumPolyhedron vtkPart TestDeps
+    VTK::FiltersExtraction VTK::CommonDataModel
+)
+vtk_module_autoinit(TARGETS TestFrustumPolyhedron MODULES VTK::FiltersExtraction)
 # 范围参数与管线回归不创建窗口，纳入常规 CTest。
 precess_add_test(TestScalarRenderRange TestScalarRenderRange.cpp)
 precess_test_link_libraries(TestScalarRenderRange vtkPart TestDeps
     VTK::FiltersGeometry VTK::FiltersExtraction
 )
 vtk_module_autoinit(TARGETS TestScalarRenderRange MODULES VTK::FiltersGeometry VTK::FiltersExtraction)
+
+# TestMeshSolidHiding（体隐藏/隔离：SolidHideFilter 过滤链、裁剪后体身份、快照与线框缓存复用）
+precess_add_test(TestMeshSolidHiding TestMeshSolidHiding.cpp)
+precess_test_link_libraries(TestMeshSolidHiding vtkPart TestDeps
+    VTK::FiltersGeometry VTK::FiltersExtraction
+)
+vtk_module_autoinit(TARGETS TestMeshSolidHiding MODULES VTK::FiltersGeometry VTK::FiltersExtraction)
 
 # TestSelectorHighlightDeselect（回归：取消最后一个选中后，partition 高亮必须清空而不是残留）
 precess_add_test(TestSelectorHighlightDeselect TestSelectorHighlightDeselect.cpp)

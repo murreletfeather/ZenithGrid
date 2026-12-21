@@ -8,11 +8,14 @@
 #include <vtkIdTypeArray.h>
 #include <vtkLine.h>
 #include <vtkPointData.h>
+#include <vtkPoints.h>
 #include <vtkPolyData.h>
 #include <vtkSelection.h>
 #include <vtkSelectionNode.h>
 #include <vtkUnsignedCharArray.h>
 #include <vtkUnstructuredGrid.h>
+#include <vtkImplicitFunction.h>
+#include <vtkPlane.h>
 
 namespace {
 /** @brief 按原次序构造用于高亮的可见 ID 子集。 */
@@ -66,6 +69,29 @@ vtkProp& MeshActorSelectOp::getEdgeActor()
     return *mesh_actor_->edge_actor_;
 }
 
+vtkPoints* MeshActorSelectOp::getPoints() const
+{
+    return mesh_actor_->points_.Get();
+}
+
+const std::vector<unsigned char>& MeshActorSelectOp::getSelectablePoints() const
+{
+    return *mesh_actor_->data_snapshot_->selectable_points;
+}
+
+vtkUnstructuredGrid* MeshActorSelectOp::getClippedSolidData() const
+{
+    // 数据层快照始终发布合法的体数据（无过滤时复用原始体、全滤空为空网格）。
+    if (auto* snap = mesh_actor_->data_snapshot_.get())
+        return snap->clipped_solids.Get();
+    return nullptr;
+}
+
+vtkIdType MeshActorSelectOp::getOriginalSolidCount() const
+{
+    return mesh_actor_->solid_data_->GetNumberOfCells();
+}
+
 bool MeshActorSelectOp::isVisible() const
 {
     return mesh_actor_->isVisible();
@@ -81,7 +107,8 @@ std::array<vtkPolyData*, 3> MeshActorSelectOp::visibleSelectionData() const
 {
     const auto& mesh = *mesh_actor_;
     // 普通样式的体表面已应用裁剪和标量范围，只有内部线框样式才使用提边结果。
-    const auto& solids = mesh.getRenderStyle() == MeshRenderStyle::WireframeInternal
+    const bool isolated = mesh.data_snapshot_ && mesh.data_snapshot_->elements_isolated;
+    const auto& solids = mesh.getRenderStyle() == MeshRenderStyle::WireframeInternal && !isolated
         ? mesh.solid_internal_edges_ : mesh.solid_surface_;
     return { mesh.visible_faces_.GetPointer(), mesh.visible_edges_.GetPointer(), solids.GetPointer() };
 }

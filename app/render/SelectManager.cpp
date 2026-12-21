@@ -48,6 +48,15 @@ void SelectManager::selectArea(int xmin, int ymin, int xmax, int ymax, SelectOp 
         geom_->selectArea(xmin, ymin, xmax, ymax, op);
 }
 
+// TODO: 将渲染侧穿透配置收拢到 SelectManager，框选时按参数传递，
+// 避免网格、几何和组件选择器分别保存并同步同一配置。
+void SelectManager::setPenetrating(bool enabled)
+{
+    mesh_->setPenetrating(enabled);
+    geom_->setPenetrating(enabled);
+    component_selector_->setPenetrating(enabled);
+}
+
 void SelectManager::setSelectMode(const std::string& select_mode)
 {
     SelectMode mode = SelectMode::None;
@@ -103,11 +112,23 @@ void SelectManager::clearSelection()
     geom_->clearSelection();
 }
 
+bool SelectManager::clearMeshElementSelection(Index component_id)
+{
+    return mesh_->clearElementSelection(component_id);
+}
+
 std::unordered_map<Index, std::vector<vtkIdType>> SelectManager::selectedFaceIdsByComponent()
 {
     if (select_mode_ != SelectMode::Face)
         return {};
     return mesh_->selectedFacesByComponent();
+}
+
+std::unordered_map<Index, std::vector<vtkIdType>> SelectManager::selectedSolidsByComponent()
+{
+    if (select_mode_ != SelectMode::Solid)
+        return {};
+    return mesh_->selectedSolidsByComponent();
 }
 
 void SelectManager::setMeshIdQuery(const IMeshIdQuery* id_query)
