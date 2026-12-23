@@ -73,8 +73,6 @@ public:
      * @brief 从保留的选择数据重新下发 partition 高亮
      */
     virtual void enableHighlight() = 0;
-    /** @brief 移除本次隐藏导致不可见的选择，返回选区是否变化。 */
-    virtual bool removeHiddenSelection(const MeshActorSelectOp::SelectionData& before) = 0;
     virtual SelectionVtk get() = 0;
 };
 
@@ -96,7 +94,6 @@ public:
     void clear() override;
     void disableHighlight() override;
     void enableHighlight() override;
-    bool removeHiddenSelection(const MeshActorSelectOp::SelectionData& before) override;
     SelectionVtk get() override;
 
     /**
@@ -126,7 +123,7 @@ private:
     MeshActorSelectOp select_op_;
     vtkPartitionedDataSet* highlight_data_;
     unsigned int partition_id_;
-    std::vector<vtkIdType> selections_; //> 原始面 ID，类型过滤改变渲染下标时保持有效
+    std::vector<vtkIdType> selections_; //> 当前渲染面下标，外部更新数据前必须清空
     FaceSelectionSpreadOptions spread_options_;
     FaceSpreadCache spread_cache_;
     vtkSmartPointer<vtkPolyData> selections_poly_;
@@ -151,7 +148,6 @@ public:
     void clear() override;
     void disableHighlight() override;
     void enableHighlight() override;
-    bool removeHiddenSelection(const MeshActorSelectOp::SelectionData& before) override;
     SelectionVtk get() override;
 
 private:
@@ -160,9 +156,6 @@ private:
         std::array<vtkIdType, 2> endpoints; //> 局部点 id（高亮按端点对画线；get() 出口统一换算全局点 id）
         Index edge_id { -1 }; //> 稳定局部边 id；id 查询缺失时为 -1
     };
-
-    /** @brief 找出可见单元中已无对应连通性的选中边。 */
-    auto invisibleSelectedEdges(const MeshActorSelectOp::SelectionData& data) const;
 
     vtkRenderer* renderer_;
     MeshActorSelectOp select_op_;
@@ -194,7 +187,6 @@ public:
     void clear() override;
     void disableHighlight() override;
     void enableHighlight() override;
-    bool removeHiddenSelection(const MeshActorSelectOp::SelectionData& before) override;
     SelectionVtk get() override;
 
 private:
@@ -203,7 +195,7 @@ private:
     MeshActorSelectOp select_op_;
     vtkPartitionedDataSet* highlight_data_;
     unsigned int partition_id_;
-    vtkNew<vtkIdTypeArray> selected_ids_; //> 选中的原始体 ID
+    vtkNew<vtkIdTypeArray> selected_ids_; //> 存储选中的体id，绑定到了mapper，用于触发高亮体cell修改
     vtkSmartPointer<vtkExtractSelection> extract_filter_;
     vtkNew<vtkGeometryFilter> geom_filter_;
 };
@@ -229,7 +221,6 @@ public:
     void clear() override;
     void disableHighlight() override;
     void enableHighlight() override;
-    bool removeHiddenSelection(const MeshActorSelectOp::SelectionData& before) override;
     SelectionVtk get() override;
     void selectPickedPoint(vtkDataSet* picked_data_set, vtkIdType picked_point_id, SelectOp op = SelectOp::Toggle);
 
@@ -241,7 +232,7 @@ private:
     unsigned int partition_id_;
     Index component_id_ { -1 };
     const IMeshIdQuery* id_query_ {};
-    vtkNew<vtkIdTypeArray> selected_ids_; //> 选中的局部点 ID，get() 出口统一换算全局点 ID
+    vtkNew<vtkIdTypeArray> selected_ids_; //> 选中的局部点 id，作为提取选择列表的活数组；get() 出口统一换算全局点 id
     vtkSmartPointer<vtkExtractSelection> extract_filter_;
     vtkNew<vtkGeometryFilter> geom_filter_;
 };

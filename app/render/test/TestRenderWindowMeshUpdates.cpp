@@ -418,7 +418,7 @@ TEST_CASE("Isolating a mesh leaves hidden meshes pending until shown", "[visibil
     CHECK(ids->GetValue(0) == 1);
 }
 
-TEST_CASE("Viewport mesh type visibility deselects hidden elements and keeps visible selections", "[mesh-types][no-window]")
+TEST_CASE("Viewport mesh type visibility clears selection when outputs are rebuilt", "[mesh-types][no-window]")
 {
     ensureTestApplication();
 
@@ -490,221 +490,81 @@ TEST_CASE("Viewport mesh type visibility deselects hidden elements and keeps vis
         return nullptr;
     };
 
-    SECTION("opening 1D from a hidden mesh keeps the other component selected") {
+    SECTION("opening only 1D from a closed mesh clears the other selection") {
         constexpr Index other_id = 8;
         auto other_mesh = mesh.clone();
         for (auto& point : other_mesh->vertex_positions_)
             point[0] += 6.0;
         viewport.item.loadMeshData(other_id, MakeMeshDataVtk(*other_mesh));
 
-        bool select_faces = false;
-        SECTION("component selection") {}
-        SECTION("face selection") { select_faces = true; }
-        viewport.item.setSelectMode(select_faces ? "Face" : "Component");
-        if (select_faces)
-            pick(0.5, 0.5);
-        pick(6.5, 0.5, select_faces);
-        const auto before = select_faces ? std::vector<Index> { 0, 0 } : std::vector<Index> { other_id };
-        REQUIRE(selectionIds() == before);
+        viewport.item.setSelectMode("Face");
+        pick(0.5, 0.5);
+        pick(6.5, 0.5, true);
+        REQUIRE(selectionIds() == std::vector<Index> { 0, 0 });
 
         viewport.item.setMeshVisibility(component_id, false);
         viewport.flush();
         QCoreApplication::processEvents();
-        // 整体关闭沿用 develop，只移除目标网格的面选择。
-        const auto other_selection = select_faces ? std::vector<Index> { 0 } : std::vector<Index> { other_id };
-        REQUIRE(selectionIds() == other_selection);
-
-        // 只打开 1D 时，重建目标组件的输出仍保留其他组件的选择。
-        setTypeVisible(1, -1, true);
-        CHECK(selectionIds() == other_selection);
-        if (select_faces) {
-            viewport.item.hideSelectedFaces();
-            viewport.flush();
-            const auto other = scene->mesh_actor_manager_->getComponentActor(other_id);
-            REQUIRE(other);
-            auto* mapper = AttributeOperator(other.get()).getFaceMapper();
-            mapper->Update();
-            CHECK(mapper->GetInput()->GetNumberOfCells() == 0);
-        }
-    }
-
-    SECTION("selected faces survive 1D toggles") {
-        viewport.item.setSelectMode("Face");
-        pick(0.5, 0.5);
         REQUIRE(selectionIds() == std::vector<Index> { 0 });
-        setTypeVisible(1, -1, false);
-        CHECK(selectionIds() == std::vector<Index> { 0 });
+
+        setTypeVisible(1, -1, true);
+        CHECK(selectionIds().empty());
+        const auto actor = scene->mesh_actor_manager_->getComponentActor(component_id);
+        REQUIRE(actor);
+        AttributeOperator attributes(actor.get());
+        attributes.getEdgeMapper()->Update();
+        attributes.getFaceMapper()->Update();
+        CHECK(attributes.getEdgeMapper()->GetInput()->GetNumberOfCells() == 1);
+        CHECK(attributes.getFaceMapper()->GetInput()->GetNumberOfCells() == 0);
     }
 
-    SECTION("component selection and its visible outline survive 1D toggles") {
+    SECTION("closing 1D clears component selection and a repeated request keeps a new selection") {
         viewport.item.setSelectMode("Component");
         pick(0.5, 0.5);
         REQUIRE(selectionIds() == std::vector<Index> { component_id });
-        auto* highlighted = findHighlight(2);
-        REQUIRE(highlighted);
+        REQUIRE(findHighlight(2));
+
         setTypeVisible(1, -1, false);
-        CHECK(selectionIds() == std::vector<Index> { component_id });
-        CHECK(highlighted->GetNumberOfCells() == 1);
-        // 重新点选仍只能高亮三角面，关闭的 1D 不能重新进入高亮。
-        viewport.item.clearSelection();
+        CHECK(selectionIds().empty());
         pick(0.5, 0.5);
+        REQUIRE(selectionIds() == std::vector<Index> { component_id });
+        CHECK(findHighlight(1));
+
+        setTypeVisible(1, -1, false);
         CHECK(selectionIds() == std::vector<Index> { component_id });
-        CHECK(highlighted->GetNumberOfCells() == 1);
+        CHECK(findHighlight(1));
+
         setTypeVisible(1, -1, true);
-        CHECK(highlighted->GetNumberOfCells() == 2);
+        CHECK(selectionIds().empty());
+        pick(0.5, 0.5);
+        CHECK(findHighlight(2));
     }
 
-    SECTION("closing 1D deselects only the independent edge") {
-        const auto outline = query.findEdgeByEndpoints(component_id, 0, 1);
-        const auto independent = query.findEdgeByEndpoints(component_id, 3, 4);
-        REQUIRE(outline);
-        REQUIRE(independent);
-        viewport.item.setSelectMode("Edge");
-        pick(0.75, 0.1);
-        pick(3.0, 1.0, true);
-        const auto ids = selectionIds();
-        REQUIRE(ids.size() == 2);
-        CHECK(std::ranges::find(ids, *outline) != ids.end());
-        CHECK(std::ranges::find(ids, *independent) != ids.end());
+    SECTION("closing 1D clears point or edge selection") {
+        bool points = false;
+        SECTION("point selection") { points = true; }
+        SECTION("edge selection") {}
+        viewport.item.setSelectMode(points ? "Vertex" : "Edge");
+        pick(points ? 0.0 : 0.75, points ? 0.0 : 0.1);
+        pick(3.0, points ? 0.0 : 1.0, true);
+        REQUIRE(selectionIds().size() == 2);
         auto* highlighted = findHighlight(2);
         REQUIRE(highlighted);
+
         setTypeVisible(1, -1, false);
-        CHECK(selectionIds() == std::vector<Index> { *outline });
-        CHECK(highlighted->GetNumberOfCells() == 1);
+        CHECK(selectionIds().empty());
+        CHECK(highlighted->GetNumberOfCells() == 0);
         setTypeVisible(1, -1, true);
-        CHECK(selectionIds() == std::vector<Index> { *outline });
-        CHECK(highlighted->GetNumberOfCells() == 1);
-    }
-
-    SECTION("face-only style keeps the independent edge selected when hiding triangles") {
-        const auto outline = query.findEdgeByEndpoints(component_id, 0, 1);
-        const auto independent = query.findEdgeByEndpoints(component_id, 3, 4);
-        REQUIRE(outline);
-        REQUIRE(independent);
-        viewport.item.setSelectMode("Edge");
-        pick(0.75, 0.1);
-        pick(3.0, 1.0, true);
-        REQUIRE(selectionIds() == std::vector<Index> { *outline, *independent });
-
-        viewport.item.setMeshStyle(static_cast<int>(MeshRenderStyle::Face));
-        viewport.flush();
-        QCoreApplication::processEvents();
-        REQUIRE(selectionIds() == std::vector<Index> { *outline, *independent });
-
-        auto* highlighted = findHighlight(2);
-        REQUIRE(highlighted);
-        setTypeVisible(2, VTK_TRIANGLE, false);
-        CHECK(selectionIds() == std::vector<Index> { *independent });
-        CHECK(highlighted->GetNumberOfCells() == 1);
-        setTypeVisible(1, -1, false);
         CHECK(selectionIds().empty());
         CHECK(highlighted->GetNumberOfCells() == 0);
     }
 
-    SECTION("closing 1D preserves the unrelated body edge after switching to the surface") {
-        auto mixed = std::make_unique<MeshData>();
-        mixed->init();
-        mixed->vertex_positions_ = { { 0, 0, 0 }, { 2, 0, 0 }, { 1, 1, 0 }, { 3, 0, 0 }, { 3, 2, 0 },
-            { 1, -1, 1 }, { 1, -1, -1 } };
-        mixed->vertex_count_ = static_cast<Index>(mixed->vertex_positions_.size());
-        mixed->edge_vertices_ = { 3, 4 };
-        // 三个四面体围住 0、1 之间的边，提取体表面后不会绘制这条内部边。
-        mixed->solid_types_ = { VTK_TETRA, VTK_TETRA, VTK_TETRA };
-        mixed->solid_vertices_ = { 0, 1, 2, 5, 0, 1, 5, 6, 0, 1, 6, 2 };
-        mixed->solid_vertices_offset_ = { 0, 4, 8, 12 };
-        mixed->solid_faces_offset_ = { 0, 0, 0, 0 };
-        auto component_operator = model.getComponentOperator(component_id);
-        REQUIRE(component_operator);
-        component_operator->replaceMesh(std::move(mixed));
-        model.flushNotifications();
-        viewport.item.onComponentChanged(component_id);
-
-        // 体内边按全局端点 ID 回传，独立边按局部边 ID 回传。
-        const auto p0 = query.pointGlobalId(component_id, 0);
-        const auto p1 = query.pointGlobalId(component_id, 1);
-        const auto independent = query.findEdgeByEndpoints(component_id, 3, 4);
-        REQUIRE(p0 >= 0);
-        REQUIRE(p1 >= 0);
-        REQUIRE(independent);
-        const std::vector<Index> both { p0, p1, *independent };
-        viewport.item.setMeshStyle(static_cast<int>(MeshRenderStyle::WireframeInternal));
-        viewport.item.setSelectMode("Edge");
-        pick(0.75, 0.0);
-        pick(3.0, 1.0, true);
-        REQUIRE(std::ranges::is_permutation(selectionIds(), both));
-
-        viewport.item.setMeshStyle(static_cast<int>(MeshRenderStyle::FaceWithEdges));
-        viewport.flush();
-        QCoreApplication::processEvents();
-        REQUIRE(std::ranges::is_permutation(selectionIds(), both));
-
-        const std::vector<Index> body_edge { p0, p1 };
-        setTypeVisible(1, -1, false);
-        CHECK(std::ranges::is_permutation(selectionIds(), body_edge));
-        setTypeVisible(1, -1, true);
-        CHECK(std::ranges::is_permutation(selectionIds(), body_edge));
-    }
-
-    SECTION("only the current solid representation supports highlighting the retained edge") {
-        auto mixed = mesh.clone();
-        mixed->vertex_positions_.push_back({ 0, 0, 1 });
-        mixed->solid_types_ = { VTK_TETRA };
-        mixed->solid_vertices_ = { 0, 1, 2, 5 };
-        mixed->solid_vertices_offset_ = { 0, 4 };
-        mixed->solid_faces_offset_ = { 0, 0 };
-        mixed->solid_attributes_["s_scalar_1"] = { 1.0 };
-        viewport.item.loadMeshData(component_id, MakeMeshDataVtk(*mixed));
-        REQUIRE(viewport.item.setAttriMode(component_id, "s_scalar_1", static_cast<int>(Mode::SCALAR),
-            { { "display_range", QVariantList { 2.0, 2.0 } } }));
-
-        const auto outline = query.findEdgeByEndpoints(component_id, 0, 1);
-        REQUIRE(outline);
-        viewport.item.setSelectMode("Edge");
-        pick(0.75, 0.1);
-        REQUIRE(selectionIds() == std::vector<Index> { *outline });
-        auto* highlighted = findHighlight(1);
-        REQUIRE(highlighted);
-
-        SECTION("surface style excludes the solid filtered by the scalar range") {
-            setTypeVisible(2, VTK_TRIANGLE, false);
-            CHECK(selectionIds().empty());
-            CHECK(highlighted->GetNumberOfCells() == 0);
-        }
-        SECTION("internal wireframe still supports the shared edge") {
-            viewport.item.setMeshStyle(static_cast<int>(MeshRenderStyle::WireframeInternal));
-            setTypeVisible(2, VTK_TRIANGLE, false);
-            CHECK(selectionIds() == std::vector<Index> { *outline });
-            CHECK(highlighted->GetNumberOfCells() == 1);
-        }
-    }
-
-    SECTION("hiding an independent line deselects only the vertex that loses its visible line") {
-        const auto face_point = query.pointGlobalId(component_id, 0);
-        const auto line_point = query.pointGlobalId(component_id, 3);
-        REQUIRE(face_point >= 0);
-        REQUIRE(line_point >= 0);
-        viewport.item.setSelectMode("Vertex");
-        pick(0.0, 0.0);
-        pick(3.0, 0.0, true);
-        REQUIRE(selectionIds() == std::vector<Index> { face_point, line_point });
-        auto* highlighted = findHighlight(2);
-        REQUIRE(highlighted);
-
-        setTypeVisible(1, -1, false);
-        CHECK(selectionIds() == std::vector<Index> { face_point });
-        CHECK(highlighted->GetNumberOfCells() == 1);
-        setTypeVisible(1, -1, true);
-        CHECK(selectionIds() == std::vector<Index> { face_point });
-        CHECK(highlighted->GetNumberOfCells() == 1);
-    }
-
-    SECTION("hiding triangles keeps original face IDs and updates the highlights") {
+    SECTION("face type changes clear selections across components and permit picking original IDs again") {
         auto mixed = mesh.clone();
         mixed->vertex_positions_.insert(mixed->vertex_positions_.end(),
-            { { 4, 0, 0 }, { 5, 0, 0 }, { 5, 1, 0 }, { 4, 1, 0 },
-                { 6, 0, 0 }, { 7, 0, 0 }, { 6, 1, 0 } });
-        mixed->face_vertices_.insert(mixed->face_vertices_.end(), { 5, 6, 7, 8, 9, 10, 11 });
-        mixed->face_vertices_offset_.insert(mixed->face_vertices_offset_.end(), { 7, 10 });
+            { { 4, 0, 0 }, { 5, 0, 0 }, { 5, 1, 0 }, { 4, 1, 0 } });
+        mixed->face_vertices_.insert(mixed->face_vertices_.end(), { 5, 6, 7, 8 });
+        mixed->face_vertices_offset_.push_back(7);
         viewport.item.loadMeshData(component_id, MakeMeshDataVtk(*mixed));
 
         constexpr Index other_id = 8;
@@ -716,46 +576,25 @@ TEST_CASE("Viewport mesh type visibility deselects hidden elements and keeps vis
         pick(0.5, 0.5);
         pick(4.5, 0.5, true);
         pick(8.5, 0.5, true);
-        auto ids = selectionIds();
-        std::ranges::sort(ids);
-        REQUIRE(ids == std::vector<Index> { 0, 0, 1 });
+        REQUIRE(selectionIds().size() == 3);
         auto* highlighted = findHighlight(3);
         REQUIRE(highlighted);
 
-        // 四边形的渲染下标改变，但只移除目标组件里被隐藏的三角形。
+        // 隐藏三角形后四边形的渲染下标前移，重选仍须返回原始面 ID。
         setTypeVisible(2, VTK_TRIANGLE, false);
-        ids = selectionIds();
-        std::ranges::sort(ids);
-        CHECK(ids == std::vector<Index> { 0, 1 });
-        CHECK(highlighted->GetNumberOfCells() == 2);
+        CHECK(selectionIds().empty());
+        CHECK(highlighted->GetNumberOfCells() == 0);
+        pick(4.5, 0.5);
+        REQUIRE(selectionIds() == std::vector<Index> { 1 });
 
         setTypeVisible(2, VTK_TRIANGLE, true);
-        ids = selectionIds();
-        std::ranges::sort(ids);
-        CHECK(ids == std::vector<Index> { 0, 1 });
-        CHECK(highlighted->GetNumberOfCells() == 2);
-
-        // 被取消选中的三角面不会再被“显示选中面”恢复。
-        setTypeVisible(2, VTK_TRIANGLE, false);
-        viewport.item.showSelectedFaces();
-        viewport.flush();
-        QCoreApplication::processEvents();
-        ids = selectionIds();
-        std::ranges::sort(ids);
-        CHECK(ids == std::vector<Index> { 0, 1 });
-        const auto actor = scene->mesh_actor_manager_->getComponentActor(component_id);
-        const auto other_actor = scene->mesh_actor_manager_->getComponentActor(other_id);
-        REQUIRE(actor);
-        REQUIRE(other_actor);
-        auto* kept_face = AttributeOperator(actor.get()).getFaceMapper();
-        auto* other_faces = AttributeOperator(other_actor.get()).getFaceMapper();
-        kept_face->Update();
-        other_faces->Update();
-        CHECK(kept_face->GetInput()->GetNumberOfCells() == 1);
-        CHECK(other_faces->GetInput()->GetNumberOfCells() == 1);
+        CHECK(selectionIds().empty());
+        CHECK(highlighted->GetNumberOfCells() == 0);
+        pick(0.5, 0.5);
+        CHECK(selectionIds() == std::vector<Index> { 0 });
     }
 
-    SECTION("hiding a solid type deselects only the hidden volume") {
+    SECTION("solid type changes clear selection before remapping the visible solid") {
         auto solids = MakeMeshData();
         solids.face_vertices_.clear();
         solids.face_vertices_offset_ = { 0 };
@@ -769,11 +608,13 @@ TEST_CASE("Viewport mesh type visibility deselects hidden elements and keeps vis
         REQUIRE(highlighted);
 
         setTypeVisible(3, VTK_HEXAHEDRON, false);
-        CHECK(selectionIds() == std::vector<Index> { 1 });
-        CHECK(highlighted->GetNumberOfCells() == 5);
-        setTypeVisible(3, VTK_HEXAHEDRON, true);
-        CHECK(selectionIds() == std::vector<Index> { 1 });
-        CHECK(highlighted->GetNumberOfCells() == 5);
-    }
+        CHECK(selectionIds().empty());
+        CHECK(highlighted->GetNumberOfCells() == 0);
+        pick(3.5, 0.25);
+        REQUIRE(selectionIds() == std::vector<Index> { 1 });
 
+        setTypeVisible(3, VTK_HEXAHEDRON, true);
+        CHECK(selectionIds().empty());
+        CHECK(highlighted->GetNumberOfCells() == 0);
+    }
 }

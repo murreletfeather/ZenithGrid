@@ -329,10 +329,8 @@ private:
     void publishSelection();
     //! @brief 只应用网格/几何显隐，不触发回传；由组件级操作合并后统一通知。
     void applyMeshVisibility(Index component_id, bool visibility);
-    /** @brief 区分整体显隐与局部显示、隐藏的选区处理。 */
-    enum class MeshVisibilityChange { WholeMesh, ShowCells, HideCells };
-    /** @brief 发布网格显隐结果；局部隐藏只取消此次被隐藏的元素选择。 */
-    void publishMeshVisibilityUpdate(Index component_id, MeshVisibilityChange change = MeshVisibilityChange::WholeMesh);
+    /** @brief 发布网格显隐结果；重建输出时清除旧选区。 */
+    void publishMeshVisibilityUpdate(Index component_id);
     void applyGeometryVisibility(Index component_id, bool visibility);
 protected:
     /** @brief 一组原始单元 ID 及其对应的源网格代次。 */

@@ -153,9 +153,12 @@ TEST_CASE("EdgeSelectorHighlight preserves point identity after solid type filte
     mesh.solid_vertices_ = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 };
     mesh.solid_vertices_offset_ = { 0, 4, 12 };
     mesh.solid_faces_offset_ = { 0, 0, 0 };
+    mesh.solid_attributes_["s_edge_pick_1"] = { 0.0, 1.0 };
     MeshPipelineData data;
     data.loadModelData(MakeMeshDataVtk(mesh));
-    data.setCellTypeVisibility(3, VTK_TETRA, false);
+    // 叠加体标量范围，覆盖内部线框使用压缩点表的提取路径。
+    data.setScalarConfig(ScalarDisplayConfig { .attribute = "s_edge_pick_1", .display = std::array { 1.0, 1.0 } });
+    REQUIRE(data.setCellTypeVisibility(3, VTK_TETRA, false));
     vtkNew<vtkRenderer> renderer;
     auto actor = std::make_shared<MeshActor>(renderer);
     actor->applyDataSnapshot(data.createSnapshot());
@@ -177,6 +180,7 @@ TEST_CASE("EdgeSelectorHighlight preserves point identity after solid type filte
         const auto p0 = point_ids->GetValue(cell->GetPointId(0));
         const auto p1 = point_ids->GetValue(cell->GetPointId(1));
         if (std::min(p0, p1) == 4 && std::max(p0, p1) == 5) {
+            REQUIRE(cell->GetPointId(0) != p0);
             picked_cell_id = id;
             break;
         }

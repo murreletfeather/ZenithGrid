@@ -117,11 +117,6 @@ bool SelectManager::clearMeshElementSelection(Index component_id)
     return mesh_->clearElementSelection(component_id);
 }
 
-bool SelectManager::removeHiddenMeshSelection(Index component_id, const MeshActorSelectOp::SelectionData& before)
-{
-    return mesh_->removeHiddenMeshSelection(component_id, before);
-}
-
 std::unordered_map<Index, std::vector<vtkIdType>> SelectManager::selectedFaceIdsByComponent()
 {
     if (select_mode_ != SelectMode::Face)

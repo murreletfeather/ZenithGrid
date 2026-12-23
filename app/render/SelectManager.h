@@ -58,10 +58,8 @@ public:
     void clearSelection();
     /** @brief 仅清理指定网格的面或体选择，保留其他组件的选择。 */
     bool clearMeshElementSelection(Index component_id);
-    /** @brief 取消目标网格中本次隐藏的元素选择并刷新高亮。 */
-    bool removeHiddenMeshSelection(Index component_id, const MeshActorSelectOp::SelectionData& before);
     /**
-     * @brief 导出各组件保留的原始模型面 ID（仅面选择模式有效）
+     * @brief 导出各组件保留的原始模型面 ID，包含已隐藏的选择（仅面选择模式有效）
      * @return component_id → 原模型面 id 列表；非面选择模式返回空表
      */
     std::unordered_map<Index, std::vector<vtkIdType>> selectedFaceIdsByComponent();

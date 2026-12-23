@@ -784,42 +784,29 @@ void QRenderWindow::applyMeshVisibility(Index component_id, bool visibility)
         publishMeshVisibilityUpdate(component_id);
 }
 
-void QRenderWindow::publishMeshVisibilityUpdate(Index component_id, MeshVisibilityChange change)
+void QRenderWindow::publishMeshVisibilityUpdate(Index component_id)
 {
-    const auto previous = mesh_snapshots_.at(component_id);
-    const auto snapshot = mesh_pipeline_data_.at(component_id)->createSnapshot();
-    if (!snapshot->mesh_outputs_rebuilt && snapshot->visible == previous->visible)
+    const bool was_visible = mesh_snapshots_.at(component_id)->visible;
+    const auto snapshot = prepareMeshSnapshot(component_id);
+    const bool output_changed = snapshot->mesh_outputs_rebuilt;
+    if (!output_changed && snapshot->visible == was_visible)
         return;
 
-    mesh_snapshots_[component_id] = snapshot;
-    const bool whole_mesh = change == MeshVisibilityChange::WholeMesh;
-    const bool clear_selection = snapshot->mesh_outputs_rebuilt && whole_mesh;
-    if (clear_selection) {
-        invalidateElementSelection();
-    }
-    dispatch_async([component_id, snapshot, clear_selection, whole_mesh, change, revision = selection_revision_, this](
+    dispatch_async([component_id, snapshot, output_changed, revision = selection_revision_, this](
                        vtkRenderWindow*, vtkUserData user_data) {
         auto* vtk = Data::SafeDownCast(user_data);
-        if (clear_selection) {
+        if (output_changed) {
             render_selection_revision_ = revision;
             select_manager_->clearSelection();
         }
-        // 整体关闭沿用组件选择清理；局部隐藏比较更新前后的选择输出。
-        const bool elements_cleared = !snapshot->visible && !clear_selection && whole_mesh
+        // 普通关闭只移除目标网格的元素选择，保留其他网格的选中项。
+        const bool elements_cleared = !snapshot->visible && !output_changed
             && select_manager_->clearMeshElementSelection(component_id);
-        std::optional<MeshActorSelectOp::SelectionData> before_hide;
-        if (change == MeshVisibilityChange::HideCells && snapshot->visible) {
-            if (auto actor = vtk->mesh_actor_manager_->getComponentActor(component_id))
-                before_hide = MeshActorSelectOp(actor).visibleSelectionData();
-        }
         vtk->mesh_actor_manager_->loadMesh(component_id, snapshot, vtk->renderer_);
-        bool hidden_selection_removed = false;
-        if (before_hide)
-            hidden_selection_removed = select_manager_->removeHiddenMeshSelection(component_id, *before_hide);
-        else if (!elements_cleared)
+        if (!elements_cleared)
             select_manager_->setMeshHighlightVisible(component_id, snapshot->visible);
         select_manager_->refreshComponentHighlight();
-        if (clear_selection || elements_cleared || hidden_selection_removed)
+        if (output_changed || elements_cleared)
             publishSelection();
     });
 }
@@ -946,7 +933,7 @@ void QRenderWindow::setMeshCellVisibility(Index component_id, int dimension, int
     if (!pipeline.setCellTypeVisibility(dimension, cell_type, visible))
         return;
 
-    publishMeshVisibilityUpdate(component_id, visible ? MeshVisibilityChange::ShowCells : MeshVisibilityChange::HideCells);
+    publishMeshVisibilityUpdate(component_id);
     publishComponentVisibility(component_id);
 }
 

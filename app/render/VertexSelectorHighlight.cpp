@@ -87,41 +87,12 @@ void VertexSelectorHighlight::disableHighlight()
     highlight_data_->Modified();
 }
 
-bool VertexSelectorHighlight::removeHiddenSelection(const MeshActorSelectOp::SelectionData& before)
-{
-    const auto visible_after = select_op_.visibleVertexIds(selected_ids_, select_op_.visibleSelectionData());
-    if (visible_after == selected_ids_.GetPointer())
-        return false;
-
-    // 只删除这次失去可见连通性的点，保留原先就不在当前样式中的点。
-    const auto visible_before = select_op_.visibleVertexIds(selected_ids_, before);
-    std::unordered_set<vtkIdType> hidden;
-    for (vtkIdType row = 0; row < visible_before->GetNumberOfValues(); ++row)
-        hidden.insert(visible_before->GetValue(row));
-    for (vtkIdType row = 0; row < visible_after->GetNumberOfValues(); ++row)
-        hidden.erase(visible_after->GetValue(row));
-    if (hidden.empty())
-        return false;
-
-    vtkIdType count = 0;
-    for (vtkIdType row = 0; row < selected_ids_->GetNumberOfValues(); ++row) {
-        const auto id = selected_ids_->GetValue(row);
-        if (!hidden.contains(id))
-            selected_ids_->SetValue(count++, id);
-    }
-    selected_ids_->SetNumberOfValues(count);
-    selected_ids_->ClearLookup();
-    selected_ids_->Modified();
-    return true;
-}
-
 void VertexSelectorHighlight::enableHighlight()
 {
     if (selected_ids_->GetNumberOfValues() == 0) {
         disableHighlight();
         return;
     }
-    select_op_.updateHighlightIds(*extract_filter_, selected_ids_);
     geom_filter_->Update();
     highlight_data_->SetPartition(partition_id_, geom_filter_->GetOutput());
     highlight_data_->Modified();

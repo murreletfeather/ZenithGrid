@@ -80,22 +80,12 @@ void SolidSelectorHighlight::disableHighlight()
     highlight_data_->Modified();
 }
 
-bool SolidSelectorHighlight::removeHiddenSelection(const MeshActorSelectOp::SelectionData&)
-{
-    const auto visible = select_op_.visibleSolidIds(selected_ids_);
-    if (visible == selected_ids_.GetPointer())
-        return false;
-    selected_ids_->DeepCopy(visible);
-    return true;
-}
-
 void SolidSelectorHighlight::enableHighlight()
 {
     if (selected_ids_->GetNumberOfValues() == 0) {
         disableHighlight();
         return;
     }
-    select_op_.updateHighlightIds(*extract_filter_, selected_ids_);
     geom_filter_->Update();
     highlight_data_->SetPartition(partition_id_, geom_filter_->GetOutput());
     highlight_data_->Modified();

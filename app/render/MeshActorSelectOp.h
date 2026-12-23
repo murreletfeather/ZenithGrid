@@ -1,6 +1,5 @@
 #ifndef MESH_ACTOR_SELECT_OP_H
 #define MESH_ACTOR_SELECT_OP_H
-#include <array>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -73,21 +72,6 @@ public:
     vtkIdType getOriginalSolidCount() const;
 
     bool isVisible() const;
-
-    /** @brief 检查是否存在局部隐藏的网格单元。 */
-    bool hasHiddenCells() const;
-    /** @brief 过滤后的面、独立边和体输出，用于检查选择连通性。 */
-    using SelectionData = std::array<vtkSmartPointer<vtkPolyData>, 3>;
-    /** @brief 持有当前选择输出，供比较隐藏前后的连通性。 */
-    SelectionData visibleSelectionData() const;
-    /** @brief 获取当前网格隐藏的原始面 ID。 */
-    const std::vector<vtkIdType>& hiddenFaceIds() const;
-    /** @brief 取得仍由指定网格输出引用的选中点 ID。 */
-    vtkSmartPointer<vtkIdTypeArray> visibleVertexIds(vtkIdTypeArray* ids, const SelectionData& data) const;
-    /** @brief 取得仍可见的选中体 ID。 */
-    vtkSmartPointer<vtkIdTypeArray> visibleSolidIds(vtkIdTypeArray* ids) const;
-    /** @brief 更新提取管线使用的可见点或体 ID，保留原始选区。 */
-    void updateHighlightIds(vtkExtractSelection& extract, vtkIdTypeArray* selected_ids) const;
 
     /**
      * @brief 根据体id，提取体数据
