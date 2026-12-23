@@ -10,24 +10,32 @@
 #include "ModelLayer.h"
 #include "TempFile.h"
 
+#include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRep_Tool.hxx>
 #include <GProp_GProps.hxx>
+#include <NCollection_IndexedMap.hxx>
 #include <TopAbs_ShapeEnum.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <TopoDS_Shape.hxx>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <gp_Pnt.hxx>
 
+#include <algorithm>
 #include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -83,6 +91,30 @@ static void requireReadableGeometryModel(const ComponentDatas& read_components)
     REQUIRE(hasValidGeometry);
 }
 
+//! @brief 按拓扑身份去重，区分共用边和位置重合的独立边。
+static int countSubshapes(const TopoDS_Shape& shape, TopAbs_ShapeEnum type)
+{
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> shapes;
+    TopExp::MapShapes(shape, type, shapes);
+    return shapes.Extent();
+}
+
+//! @brief 将选中的全部组件写入同一个 IGES 文件并回读。
+static ComponentDatas roundTripComponents(ComponentDatas components)
+{
+    systems::io::IgesModelHandler io;
+    ModelLayer layer;
+    const auto expected_count = components.size();
+    const auto ids = addModelAndGetComponentIds(layer, std::move(components));
+    auto path = core::TempFile::instance().path();
+    path.replace_extension(".igs");
+    io.writeComponents(layer, ids, path);
+    auto result = io.readComponents(path);
+    REQUIRE(result);
+    REQUIRE(result->size() == expected_count);
+    return std::move(*result);
+}
+
 /**
  * @brief 创建测试：英文路径下立方体读写回环测试
  */
@@ -112,6 +144,77 @@ TEST_CASE("IgesModelHandler::writeComponents()/readComponents() - English path")
 
     // 步骤5: 验证读取到有效的组件化 Geometry 几何
     requireReadableGeometryModel(*read_components);
+    REQUIRE(read_components->size() == 1);
+    const auto& shape = *read_components->front()->geometry->rootShape;
+    CHECK(countSubshapes(shape, TopAbs_VERTEX) == 8);
+    CHECK(countSubshapes(shape, TopAbs_EDGE) == 12);
+    CHECK(countSubshapes(shape, TopAbs_FACE) == 6);
+    CHECK(countSubshapes(shape, TopAbs_SHELL) == 1);
+    CHECK(countSubshapes(shape, TopAbs_SOLID) == 1);
+    CHECK(BRepCheck_Analyzer(shape).IsValid());
+}
+
+TEST_CASE("IgesModelHandler preserves four components with one or more solids each")
+{
+    const int solids_per_component = GENERATE(1, 2);
+    ComponentDatas components;
+    for (int i = 0; i < 4; ++i) {
+        auto component = std::make_unique<ComponentData>();
+        component->geometry = std::make_unique<GeometryData>();
+        for (int j = 0; j < solids_per_component; ++j) {
+            const gp_Pnt origin(20.0 * i, 10.0 * j, 0.0);
+            component->geometry->appendRootShape(BRepPrimAPI_MakeBox(origin, 2.0, 3.0, 4.0).Shape());
+        }
+        components.push_back(std::move(component));
+    }
+
+    // 不依赖回读顺序；各组件质心和体积同时验证位置与组件内的实体归属。
+    std::vector<double> centers;
+    for (const auto& component : roundTripComponents(std::move(components))) {
+        REQUIRE(component);
+        REQUIRE(component->geometry);
+        REQUIRE(component->geometry->rootShape);
+        const auto& shape = *component->geometry->rootShape;
+        REQUIRE(countSubshapes(shape, TopAbs_SOLID) == solids_per_component);
+        CHECK(BRepCheck_Analyzer(shape).IsValid());
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(shape, props);
+        CHECK(props.Mass() == Catch::Approx(24.0 * solids_per_component));
+        centers.push_back(props.CentreOfMass().X());
+    }
+    std::sort(centers.begin(), centers.end());
+    for (size_t i = 0; i < centers.size(); ++i)
+        CHECK(centers[i] == Catch::Approx(20.0 * i + 1.0));
+}
+
+TEST_CASE("IgesModelHandler keeps standalone vertices, edges and faces alongside solids")
+{
+    // 切换到 BRep 后，独立的低维形状也应各自保留为一个组件。
+    ComponentDatas components;
+    for (const auto type : { TopAbs_VERTEX, TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID }) {
+        const gp_Pnt origin(10.0 * components.size(), 0.0, 0.0);
+        const TopoDS_Shape box = BRepPrimAPI_MakeBox(origin, 2.0, 3.0, 4.0).Shape();
+        TopExp_Explorer explorer(box, type);
+        REQUIRE(explorer.More());
+        auto component = std::make_unique<ComponentData>();
+        component->geometry = std::make_unique<GeometryData>();
+        component->geometry->setRootShape(explorer.Current());
+        components.push_back(std::move(component));
+    }
+
+    std::vector<TopAbs_ShapeEnum> types;
+    for (const auto& component : roundTripComponents(std::move(components))) {
+        REQUIRE(component);
+        REQUIRE(component->geometry);
+        REQUIRE(component->geometry->rootShape);
+        TopoDS_Iterator child(*component->geometry->rootShape);
+        REQUIRE(child.More());
+        types.push_back(child.Value().ShapeType());
+        child.Next();
+        CHECK_FALSE(child.More());
+    }
+    std::sort(types.begin(), types.end());
+    CHECK(types == std::vector<TopAbs_ShapeEnum> { TopAbs_SOLID, TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX });
 }
 
 /**
