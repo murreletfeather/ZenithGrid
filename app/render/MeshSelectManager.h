@@ -63,10 +63,12 @@ public:
     void clearSelection();
     /** @brief 清除指定组件的面或体选择，返回是否清理了对应选择器。 */
     bool clearElementSelection(Index component_id);
+    /** @brief 取消目标网格中本次隐藏的元素选择并刷新高亮。 */
+    bool removeHiddenMeshSelection(Index component_id, const MeshActorSelectOp::SelectionData& before);
     void setMeshIdQuery(const IMeshIdQuery* id_query);
     std::unique_ptr<Selection> getSelection();
     /**
-     * @brief 导出各组件保留的原始模型面 ID，包含已隐藏的选择
+     * @brief 导出各组件保留的原始模型面 ID
      *
      * 仅供面选择模式：FaceSelectorHighlight 在拾取时通过 PrecessFaceIds
      * 转换并保存原模型面 ID，裁剪或隐藏后的渲染下标不会外泄。

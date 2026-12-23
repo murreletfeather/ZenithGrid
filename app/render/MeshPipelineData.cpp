@@ -52,24 +52,6 @@ std::vector<vtkIdType> validCellIds(const std::vector<vtkIdType>& ids, vtkIdType
     return valid;
 }
 
-/** @brief 批量修改排序的隐藏 ID 集合，判断是否实际改变了其中的单元。 */
-bool updateHiddenIds(std::vector<vtkIdType>& hidden, const std::vector<vtkIdType>& ids, bool visible)
-{
-    if (ids.empty() || (visible && hidden.empty()))
-        return false;
-
-    std::vector<vtkIdType> result;
-    if (visible)
-        std::set_difference(hidden.begin(), hidden.end(), ids.begin(), ids.end(), std::back_inserter(result));
-    else
-        std::set_union(hidden.begin(), hidden.end(), ids.begin(), ids.end(), std::back_inserter(result));
-    // 恢复只会减少隐藏项，隐藏只会增加隐藏项，数量未变时集合未变。
-    if (result.size() == hidden.size())
-        return false;
-    hidden = std::move(result);
-    return true;
-}
-
 /** @brief 对有序的原始单元 ID 求补集，结果仍按原始编号排列。 */
 std::vector<vtkIdType> complementCellIds(vtkIdType count, const std::vector<vtkIdType>& ids)
 {
@@ -477,6 +459,31 @@ void MeshPipelineData::setVisibility(bool visible)
     visible_ = visible;
 }
 
+bool MeshPipelineData::updateHiddenIds(std::vector<vtkIdType>& hidden, const std::vector<vtkIdType>& ids, bool visible)
+{
+    if (ids.empty() || (visible && hidden.empty()))
+        return false;
+
+    std::vector<vtkIdType> result;
+    if (visible)
+        std::set_difference(hidden.begin(), hidden.end(), ids.begin(), ids.end(), std::back_inserter(result));
+    else
+        std::set_union(hidden.begin(), hidden.end(), ids.begin(), ids.end(), std::back_inserter(result));
+    // 恢复只会减少隐藏项，隐藏只会增加隐藏项，数量未变时集合未变。
+    return result.size() != hidden.size() && setHiddenIds(hidden, std::move(result));
+}
+
+bool MeshPipelineData::setHiddenIds(std::vector<vtkIdType>& hidden, std::vector<vtkIdType> ids)
+{
+    if (hidden == ids)
+        return false;
+    hidden = std::move(ids);
+    dirty_ = true;
+    if (&hidden == &hidden_solid_ids_)
+        visible_solids_cache_ = nullptr;
+    return true;
+}
+
 bool MeshPipelineData::setCellTypeVisibility(int dimension, int type, bool visible)
 {
     assertOwnerThread();
@@ -500,24 +507,13 @@ bool MeshPipelineData::setCellTypeVisibility(int dimension, int type, bool visib
     // 整网格关闭后局部显示，仅恢复本次匹配的单元。
     if (visible && !visible_) {
         const std::vector<vtkIdType> none;
-        for (std::size_t i = 0; i < original.size(); ++i) {
-            auto result = complementCellIds(original[i]->GetNumberOfCells(), i == target ? matches : none);
-            if (*hidden[i] != result) {
-                if (i == 2)
-                    visible_solids_cache_ = nullptr;
-                *hidden[i] = std::move(result);
-                dirty_ = true;
-            }
-        }
+        for (std::size_t i = 0; i < original.size(); ++i)
+            setHiddenIds(*hidden[i], complementCellIds(original[i]->GetNumberOfCells(), i == target ? matches : none));
         visible_ = true;
         return true;
     }
 
-    const bool changed = updateHiddenIds(*hidden[target], matches, visible);
-    if (changed && dimension == 3)
-        visible_solids_cache_ = nullptr;
-    dirty_ |= changed;
-    return changed;
+    return updateHiddenIds(*hidden[target], matches, visible);
 }
 
 std::map<int, Index> MeshPipelineData::hiddenCellTypeCounts(int dimension) const
@@ -540,8 +536,7 @@ void MeshPipelineData::showAllCells()
     assertOwnerThread();
     showAllFaces();
     showAllSolids();
-    dirty_ |= !hidden_edge_ids_.empty();
-    hidden_edge_ids_.clear();
+    setHiddenIds(hidden_edge_ids_, {});
 }
 
 bool MeshPipelineData::hideFaces(const std::vector<vtkIdType>& face_ids)
@@ -549,9 +544,7 @@ bool MeshPipelineData::hideFaces(const std::vector<vtkIdType>& face_ids)
     assertOwnerThread();
     if (!face_data_)
         return false;
-    const bool changed = updateHiddenIds(hidden_face_ids_, validCellIds(face_ids, face_data_->GetNumberOfCells()), false);
-    dirty_ |= changed;
-    return changed;
+    return updateHiddenIds(hidden_face_ids_, validCellIds(face_ids, face_data_->GetNumberOfCells()), false);
 }
 
 bool MeshPipelineData::showFaces(const std::vector<vtkIdType>& face_ids)
@@ -566,9 +559,7 @@ bool MeshPipelineData::showFaces(const std::vector<vtkIdType>& face_ids)
         isolateFaces(ids);
         return true;
     }
-    const bool changed = updateHiddenIds(hidden_face_ids_, ids, true);
-    dirty_ |= changed;
-    return changed;
+    return updateHiddenIds(hidden_face_ids_, ids, true);
 }
 
 void MeshPipelineData::isolateFaces(const std::vector<vtkIdType>& face_ids)
@@ -576,16 +567,8 @@ void MeshPipelineData::isolateFaces(const std::vector<vtkIdType>& face_ids)
     assertOwnerThread();
     if (!face_data_)
         return;
-    std::vector<bool> shown(static_cast<std::size_t>(std::max<vtkIdType>(0, face_data_->GetNumberOfCells())), false);
-    for (auto id : face_ids) {
-        if (id >= 0 && id < static_cast<vtkIdType>(shown.size()))
-            shown[static_cast<std::size_t>(id)] = true;
-    }
-    hidden_face_ids_.clear();
-    for (vtkIdType id = 0; id < static_cast<vtkIdType>(shown.size()); ++id) {
-        if (!shown[static_cast<std::size_t>(id)])
-            hidden_face_ids_.push_back(id);
-    }
+    const auto ids = validCellIds(face_ids, face_data_->GetNumberOfCells());
+    setHiddenIds(hidden_face_ids_, complementCellIds(face_data_->GetNumberOfCells(), ids));
     visible_ = true;
     dirty_ = true;
 }
@@ -593,10 +576,7 @@ void MeshPipelineData::isolateFaces(const std::vector<vtkIdType>& face_ids)
 void MeshPipelineData::showAllFaces()
 {
     assertOwnerThread();
-    if (!hidden_face_ids_.empty()) {
-        hidden_face_ids_.clear();
-        dirty_ = true;
-    }
+    setHiddenIds(hidden_face_ids_, {});
 }
 
 bool MeshPipelineData::hideSolids(const std::vector<vtkIdType>& solid_ids)
@@ -604,22 +584,13 @@ bool MeshPipelineData::hideSolids(const std::vector<vtkIdType>& solid_ids)
     assertOwnerThread();
     if (!solid_data_)
         return false;
-    const auto ids = validCellIds(solid_ids, solid_data_->GetNumberOfCells());
-    if (!updateHiddenIds(hidden_solid_ids_, ids, false))
-        return false;
-    dirty_ = true;
-    visible_solids_cache_ = nullptr;
-    return true;
+    return updateHiddenIds(hidden_solid_ids_, validCellIds(solid_ids, solid_data_->GetNumberOfCells()), false);
 }
 
 void MeshPipelineData::showAllSolids()
 {
     assertOwnerThread();
-    if (!hidden_solid_ids_.empty()) {
-        hidden_solid_ids_.clear();
-        dirty_ = true;
-        visible_solids_cache_ = nullptr;
-    }
+    setHiddenIds(hidden_solid_ids_, {});
 }
 
 void MeshPipelineData::isolateSolids(const std::vector<vtkIdType>& solid_ids)
@@ -628,13 +599,8 @@ void MeshPipelineData::isolateSolids(const std::vector<vtkIdType>& solid_ids)
     if (!solid_data_)
         return;
     const auto ids = validCellIds(solid_ids, solid_data_->GetNumberOfCells());
-    auto hidden = complementCellIds(solid_data_->GetNumberOfCells(), ids);
+    setHiddenIds(hidden_solid_ids_, complementCellIds(solid_data_->GetNumberOfCells(), ids));
     setVisibility(true);
-    if (hidden_solid_ids_ != hidden) {
-        hidden_solid_ids_ = std::move(hidden);
-        dirty_ = true;
-        visible_solids_cache_ = nullptr;
-    }
 }
 
 void MeshPipelineData::isolateElements(const std::vector<vtkIdType>& face_ids, const std::vector<vtkIdType>& solid_ids)
@@ -644,7 +610,7 @@ void MeshPipelineData::isolateElements(const std::vector<vtkIdType>& face_ids, c
     isolateFaces(face_ids);
     isolateSolids(solid_ids);
     // 独立边也用原始 ID 隐藏，让对象树能恢复所需的 1D 单元。
-    hidden_edge_ids_ = complementCellIds(edge_data_->GetNumberOfCells(), {});
+    setHiddenIds(hidden_edge_ids_, complementCellIds(edge_data_->GetNumberOfCells(), {}));
     elements_isolated_ = true;
     dirty_ = true;
 }

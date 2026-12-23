@@ -73,6 +73,8 @@ public:
      * @brief 从保留的选择数据重新下发 partition 高亮
      */
     virtual void enableHighlight() = 0;
+    /** @brief 移除本次隐藏导致不可见的选择，返回选区是否变化。 */
+    virtual bool removeHiddenSelection(const MeshActorSelectOp::SelectionData& before) = 0;
     virtual SelectionVtk get() = 0;
 };
 
@@ -94,6 +96,7 @@ public:
     void clear() override;
     void disableHighlight() override;
     void enableHighlight() override;
+    bool removeHiddenSelection(const MeshActorSelectOp::SelectionData& before) override;
     SelectionVtk get() override;
 
     /**
@@ -148,6 +151,7 @@ public:
     void clear() override;
     void disableHighlight() override;
     void enableHighlight() override;
+    bool removeHiddenSelection(const MeshActorSelectOp::SelectionData& before) override;
     SelectionVtk get() override;
 
 private:
@@ -156,6 +160,9 @@ private:
         std::array<vtkIdType, 2> endpoints; //> 局部点 id（高亮按端点对画线；get() 出口统一换算全局点 id）
         Index edge_id { -1 }; //> 稳定局部边 id；id 查询缺失时为 -1
     };
+
+    /** @brief 找出可见单元中已无对应连通性的选中边。 */
+    auto invisibleSelectedEdges(const MeshActorSelectOp::SelectionData& data) const;
 
     vtkRenderer* renderer_;
     MeshActorSelectOp select_op_;
@@ -187,6 +194,7 @@ public:
     void clear() override;
     void disableHighlight() override;
     void enableHighlight() override;
+    bool removeHiddenSelection(const MeshActorSelectOp::SelectionData& before) override;
     SelectionVtk get() override;
 
 private:
@@ -195,7 +203,7 @@ private:
     MeshActorSelectOp select_op_;
     vtkPartitionedDataSet* highlight_data_;
     unsigned int partition_id_;
-    vtkNew<vtkIdTypeArray> selected_ids_; //> 选中的原始体 ID，包含暂时隐藏的体
+    vtkNew<vtkIdTypeArray> selected_ids_; //> 选中的原始体 ID
     vtkSmartPointer<vtkExtractSelection> extract_filter_;
     vtkNew<vtkGeometryFilter> geom_filter_;
 };
@@ -221,6 +229,7 @@ public:
     void clear() override;
     void disableHighlight() override;
     void enableHighlight() override;
+    bool removeHiddenSelection(const MeshActorSelectOp::SelectionData& before) override;
     SelectionVtk get() override;
     void selectPickedPoint(vtkDataSet* picked_data_set, vtkIdType picked_point_id, SelectOp op = SelectOp::Toggle);
 

@@ -103,25 +103,30 @@ bool MeshActorSelectOp::hasHiddenCells() const
     return data && data->hasHiddenCells();
 }
 
-std::array<vtkPolyData*, 3> MeshActorSelectOp::visibleSelectionData() const
+MeshActorSelectOp::SelectionData MeshActorSelectOp::visibleSelectionData() const
 {
     const auto& mesh = *mesh_actor_;
     // 普通样式的体表面已应用裁剪和标量范围，只有内部线框样式才使用提边结果。
     const bool isolated = mesh.data_snapshot_ && mesh.data_snapshot_->elements_isolated;
     const auto& solids = mesh.getRenderStyle() == MeshRenderStyle::WireframeInternal && !isolated
         ? mesh.solid_internal_edges_ : mesh.solid_surface_;
-    return { mesh.visible_faces_.GetPointer(), mesh.visible_edges_.GetPointer(), solids.GetPointer() };
+    return { mesh.visible_faces_, mesh.visible_edges_, solids };
 }
 
-vtkSmartPointer<vtkIdTypeArray> MeshActorSelectOp::visibleVertexIds(vtkIdTypeArray* ids) const
+const std::vector<vtkIdType>& MeshActorSelectOp::hiddenFaceIds() const
 {
-    if (!hasHiddenCells() || ids->GetNumberOfValues() == 0)
+    return mesh_actor_->data_snapshot_->hidden_face_ids;
+}
+
+vtkSmartPointer<vtkIdTypeArray> MeshActorSelectOp::visibleVertexIds(vtkIdTypeArray* ids, const SelectionData& data) const
+{
+    if (ids->GetNumberOfValues() == 0)
         return ids;
     const auto* selected = ids->GetPointer(0);
     std::unordered_set<vtkIdType> hidden(selected, selected + ids->GetNumberOfValues());
 
     // 可见单元可能与隐藏单元共用坐标表，只有被可见连通性引用的点才保留。
-    for (auto* poly : visibleSelectionData()) {
+    for (const auto& poly : data) {
         if (!poly)
             continue;
         auto* original_ids = vtkIdTypeArray::SafeDownCast(poly->GetPointData()->GetArray("vtkOriginalPointIds"));
@@ -147,7 +152,7 @@ vtkSmartPointer<vtkIdTypeArray> MeshActorSelectOp::visibleSolidIds(vtkIdTypeArra
     if (!mesh.data_snapshot_ || mesh.data_snapshot_->hidden_solid_ids.empty())
         return ids;
 
-    // 只过滤高亮输入，保留原始体选区。
+    // 按原始体 ID 过滤，供高亮和局部取消选择共用。
     const auto& hidden = mesh.data_snapshot_->hidden_solid_ids;
     return visibleIds(*ids, [&](vtkIdType id) {
         return id >= 0 && id < mesh.solid_data_->GetNumberOfCells()
@@ -159,8 +164,11 @@ void MeshActorSelectOp::updateHighlightIds(vtkExtractSelection& extract, vtkIdTy
 {
     auto* selection = vtkSelection::SafeDownCast(extract.GetInputDataObject(1, 0));
     auto* node = selection->GetNode(0u);
-    const auto ids = node->GetFieldType() == vtkSelectionNode::POINT
-        ? visibleVertexIds(selected_ids) : visibleSolidIds(selected_ids);
+    auto ids = vtkSmartPointer<vtkIdTypeArray>(selected_ids);
+    if (hasHiddenCells()) {
+        ids = node->GetFieldType() == vtkSelectionNode::POINT
+            ? visibleVertexIds(selected_ids, visibleSelectionData()) : visibleSolidIds(selected_ids);
+    }
     if (node->GetSelectionList() != ids.GetPointer())
         node->SetSelectionList(ids);
 }

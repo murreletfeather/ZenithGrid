@@ -9,7 +9,6 @@ void IAttributeRenderStrategy::cancelActiveAttribute(AttributeOperator op)
     if (op.getFaceActor()->GetTexture() != nullptr) {
         op.getFaceActor()->SetTexture(nullptr);
     }
-    op.getGlyph3DMapper()->RemoveAllInputConnections(0);
     op.getGlyph3DActor()->SetVisibility(0);
     op.getGlyph3DMapper()->RemoveAllInputConnections(0);
 

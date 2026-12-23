@@ -257,9 +257,21 @@ TEST_CASE("Independent edge visibility preserves face and solid outlines", "[mes
     CHECK_FALSE(op.getEdgeActor().GetVisibility());
     glyph->Update();
     CHECK(glyph->GetInput()->GetNumberOfPoints() == 0);
+    // 1D 恢复时裁剪仍可能滤掉全部边；取消裁剪后应重新绘制。
+    MeshClipPlane clip;
+    clip.enabled = true;
+    clip.origin = { -1.0e6, 0, 0 };
+    data.setClipPlane(clip);
     REQUIRE(data.setCellTypeVisibility(1, -1, true));
-    actor->applyDataSnapshot(data.createSnapshot());
+    const auto clipped = data.createSnapshot();
+    CHECK(clipped->visible_edges->GetNumberOfLines() == 0);
+    actor->applyDataSnapshot(clipped);
+    data.setClipPlane(nullptr);
+    const auto unclipped = data.createSnapshot();
+    REQUIRE(unclipped->elements_isolated);
+    actor->applyDataSnapshot(unclipped);
     CHECK(op.getEdgeActor().GetVisibility());
+    CHECK(unclipped->visible_edges->GetNumberOfLines() == original->visible_edges->GetNumberOfLines());
     glyph->Update();
     CHECK(glyph->GetInput()->GetNumberOfPoints() == all_arrows);
     data.restoreElements();
@@ -362,6 +374,7 @@ TEST_CASE("Mesh cell types compose with manual hiding, clipping, IDs and vector 
     mesh.solid_faces_offset_ = { 0, 0, 0 };
     mesh.solid_attributes_["s_vector_3"] = { 1, 0, 0, 0, 2, 0 };
     mesh.solid_attributes_["s_scalar_1"] = { 1, 2 };
+    mesh.face_attributes_["f_scalar_1"] = { 0, 1, 2 };
     MeshPipelineData data;
     data.loadModelData(MakeMeshDataVtk(mesh));
     const auto original = data.createSnapshot();
@@ -394,13 +407,33 @@ TEST_CASE("Mesh cell types compose with manual hiding, clipping, IDs and vector 
     attribute.getGlyph3DMapper()->Update();
     CHECK(attribute.getGlyph3DMapper()->GetInput()->GetNumberOfCells() * 2 == original_glyph_cells);
 
-    // 单独恢复面类型时，仍只有保留体的箭头。
+    // 面显隐和面范围不会替换体箭头输入。
+    auto* glyph = vtkGlyph3D::SafeDownCast(attribute.getGlyph3DMapper()->GetInputAlgorithm());
+    REQUIRE(glyph);
+    const vtkSmartPointer<vtkDataObject> retained_input = glyph->GetInput();
+    REQUIRE(retained_input);
     data.setCellTypeVisibility(2, 5, true);
     const auto faces_restored = data.createSnapshot();
     actor->applyDataSnapshot(faces_restored);
+    CHECK(glyph->GetInput() == retained_input.GetPointer());
+    CHECK(faceIdValues(faces_restored->visible_faces) == std::vector<vtkIdType> { 0, 1, 2 });
+
+    data.setScalarConfig(ScalarDisplayConfig { .attribute = "f_scalar_1", .display = std::array { 0.0, 0.0 } });
+    const auto face_range = data.createSnapshot();
+    CHECK(faceIdValues(face_range->visible_faces) == std::vector<vtkIdType> { 0 });
+    actor->applyDataSnapshot(face_range);
+    CHECK(glyph->GetInput() == retained_input.GetPointer());
+
+    // 只命中已隐藏体的体标量范围应让箭头消失；解除范围后恢复。
+    data.setScalarConfig(ScalarDisplayConfig { .attribute = "s_scalar_1", .display = std::array { 2.0, 2.0 } });
+    actor->applyDataSnapshot(data.createSnapshot());
+    attribute.getGlyph3DMapper()->Update();
+    CHECK(attribute.getGlyph3DMapper()->GetInput()->GetNumberOfCells() == 0);
+    data.setScalarConfig(std::nullopt);
+    actor->applyDataSnapshot(data.createSnapshot());
     attribute.getGlyph3DMapper()->Update();
     CHECK(attribute.getGlyph3DMapper()->GetInput()->GetNumberOfCells() * 2 == original_glyph_cells);
-    CHECK(faceIdValues(faces_restored->visible_faces) == std::vector<vtkIdType> { 0, 1, 2 });
+
     MeshClipPlane clip;
     clip.enabled = true;
     clip.origin = { -1.0e6, 0, 0 };

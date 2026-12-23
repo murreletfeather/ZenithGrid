@@ -533,15 +533,18 @@ Pane {
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                 hoverEnabled: true
 
-                readonly property bool _overEye:
-                    treeMouseArea.containsMouse
-                    && viewDelegate.model.canToggleVisibility
-                    && mouseX > treeMouseArea.width - 22
+                // 用图标的实际矩形统一判断悬停和点击。
+                function isOverEye(x, y) {
+                    const origin = mapFromItem(eyeIcon.parent, eyeIcon.x, eyeIcon.y)
+                    return eyeIcon.visible && x >= origin.x && x < origin.x + eyeIcon.width
+                        && y >= origin.y && y < origin.y + eyeIcon.height
+                }
 
+                readonly property bool _overEye: containsMouse && isOverEye(mouseX, mouseY)
                 cursorShape: treeMouseArea._overEye ? Qt.PointingHandCursor : Qt.ArrowCursor
 
                 onClicked: (mouse) => {
-                    if (viewDelegate.model.canToggleVisibility && mouse.x >= treeMouseArea.mapFromItem(eyeIcon, 0, 0).x) {
+                    if (treeMouseArea.isOverEye(mouse.x, mouse.y)) {
                         if (mouse.button === Qt.RightButton)
                             return
                         let idx = treeModel.findIndexByNodeId(viewDelegate.model.nodeId, viewDelegate.depth)

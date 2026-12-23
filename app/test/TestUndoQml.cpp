@@ -258,6 +258,22 @@ TEST_CASE("Actual QML batches cells from the tree eye and retains counts and exp
         REQUIRE(eye->isVisible());
         const auto pos = host.contentItem()->mapFromItem(eye, eye->width() / 2, eye->height() / 2);
         CAPTURE(pos.x(), pos.y(), host.width(), host.height(), eye->width());
+        if (index == triangle && !visible) {
+            // 图标右侧留白既不高亮眼睛，也不触发网格显隐。
+            const auto moveMouse = [&](const QPointF& target) {
+                QMouseEvent move(QEvent::MouseMove, target, host.mapToGlobal(target.toPoint()),
+                    Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                QCoreApplication::sendEvent(&host, &move);
+                pumpEvents();
+            };
+            moveMouse(pos);
+            CHECK(eye->opacity() == 1.0);
+            const auto outside = host.contentItem()->mapFromItem(eye, eye->width() + 1, eye->height() / 2);
+            moveMouse(outside);
+            CHECK(eye->opacity() == 0.4);
+            clickAt(host, outside, Qt::LeftButton);
+            CHECK(requests == 0);
+        }
         clickItem(host, *eye);
         CHECK(requests == 1);
     };
@@ -3134,6 +3150,18 @@ TEST_CASE("Actual QML keeps type commands available when the mesh is closed next
     REQUIRE(tree->data(geometry_index, TreeModel::IsVisibleRole).toBool());
     REQUIRE(tree->requestVisibility(triangle, false));
     CHECK_FALSE(tree->data(mesh_index, TreeModel::IsVisibleRole).toBool());
+
+    // CAD 眼睛独立回传，保留网格已隐藏的类型。
+    int mesh_cell_updates = 0;
+    const auto connection = QObject::connect(viewport, &QRenderWindow::meshCellVisibilityChanged, tree,
+        [&](Index, const QVariantList&) { ++mesh_cell_updates; });
+    const auto disconnect = qScopeGuard([&] { QObject::disconnect(connection); });
+    REQUIRE(tree->requestVisibility(geometry_index, false));
+    CHECK_FALSE(tree->data(geometry_index, TreeModel::IsVisibleRole).toBool());
+    REQUIRE(tree->requestVisibility(geometry_index, true));
+    CHECK(tree->data(geometry_index, TreeModel::IsVisibleRole).toBool());
+    CHECK(mesh_cell_updates == 0);
+    CHECK_FALSE(tree->data(triangle, TreeModel::IsVisibleRole).toBool());
 
     viewport->setMeshVisibility(id, false);
     CHECK(tree->data(geometry_index, TreeModel::IsVisibleRole).toBool());

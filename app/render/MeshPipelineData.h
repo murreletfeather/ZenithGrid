@@ -134,6 +134,10 @@ private:
     void rebuildOutputs();
     /** @brief 按共用优先级读取首先命中的原始数组及实体域。 */
     ScalarAttribute scalarValues(const std::string& attribute) const;
+    /** @brief 按有序原始 ID 增减隐藏单元，返回集合是否变化。 */
+    bool updateHiddenIds(std::vector<vtkIdType>& hidden, const std::vector<vtkIdType>& ids, bool visible);
+    /** @brief 替换隐藏集合并统一失效网格输出；体变化时也失效未裁剪的体缓存。 */
+    bool setHiddenIds(std::vector<vtkIdType>& hidden, std::vector<vtkIdType> ids);
 
     std::thread::id owner_thread_;
     std::shared_ptr<const MeshData> source_;

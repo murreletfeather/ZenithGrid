@@ -76,8 +76,16 @@ public:
 
     /** @brief 检查是否存在局部隐藏的网格单元。 */
     bool hasHiddenCells() const;
-    /** @brief 返回过滤后的面、独立边和体输出，供点边高亮检查连通性。 */
-    std::array<vtkPolyData*, 3> visibleSelectionData() const;
+    /** @brief 过滤后的面、独立边和体输出，用于检查选择连通性。 */
+    using SelectionData = std::array<vtkSmartPointer<vtkPolyData>, 3>;
+    /** @brief 持有当前选择输出，供比较隐藏前后的连通性。 */
+    SelectionData visibleSelectionData() const;
+    /** @brief 获取当前网格隐藏的原始面 ID。 */
+    const std::vector<vtkIdType>& hiddenFaceIds() const;
+    /** @brief 取得仍由指定网格输出引用的选中点 ID。 */
+    vtkSmartPointer<vtkIdTypeArray> visibleVertexIds(vtkIdTypeArray* ids, const SelectionData& data) const;
+    /** @brief 取得仍可见的选中体 ID。 */
+    vtkSmartPointer<vtkIdTypeArray> visibleSolidIds(vtkIdTypeArray* ids) const;
     /** @brief 更新提取管线使用的可见点或体 ID，保留原始选区。 */
     void updateHighlightIds(vtkExtractSelection& extract, vtkIdTypeArray* selected_ids) const;
 
@@ -103,11 +111,6 @@ public:
     vtkSmartPointer<vtkPolyData> extractEdge(std::vector<std::array<vtkIdType, 2>>& ids);
 
 private:
-    /** @brief 取得仍由可见网格单元引用的选中点 ID。 */
-    vtkSmartPointer<vtkIdTypeArray> visibleVertexIds(vtkIdTypeArray* ids) const;
-    /** @brief 取得仍可见的选中体 ID。 */
-    vtkSmartPointer<vtkIdTypeArray> visibleSolidIds(vtkIdTypeArray* ids) const;
-
     std::shared_ptr<MeshActor> mesh_actor_; // 非空
 };
 #endif // MESH_ACTOR_SELECT_OP_H

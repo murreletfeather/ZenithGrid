@@ -136,6 +136,43 @@ void EdgeSelectorHighlight::disableHighlight()
     highlight_data_->Modified();
 }
 
+auto EdgeSelectorHighlight::invisibleSelectedEdges(const MeshActorSelectOp::SelectionData& data) const
+{
+    std::unordered_set<std::pair<vtkIdType, vtkIdType>, EdgePairHash> hidden;
+    for (const auto& edge : selections_)
+        hidden.insert(std::minmax(edge.endpoints[0], edge.endpoints[1]));
+
+    // 端点对只要仍由一个可见单元引用，就保留其边选择和高亮。
+    for (const auto& poly : data) {
+        if (!poly || hidden.empty())
+            continue;
+        auto* original_ids = vtkIdTypeArray::SafeDownCast(poly->GetPointData()->GetArray("vtkOriginalPointIds"));
+        auto* ghosts = poly->GetCellGhostArray();
+        for (vtkIdType id = 0; id < poly->GetNumberOfCells() && !hidden.empty(); ++id) {
+            if (ghosts && (ghosts->GetValue(id) & vtkDataSetAttributes::HIDDENCELL))
+                continue;
+            if (auto* cell = poly->GetCell(id)) {
+                forEachCellEdge(*cell, original_ids, [&](vtkIdType, vtkIdType, const auto& endpoints) {
+                    hidden.erase(endpoints);
+                });
+            }
+        }
+    }
+    return hidden;
+}
+
+bool EdgeSelectorHighlight::removeHiddenSelection(const MeshActorSelectOp::SelectionData& before)
+{
+    const auto hidden_after = invisibleSelectedEdges(select_op_.visibleSelectionData());
+    if (hidden_after.empty())
+        return false;
+    const auto hidden_before = invisibleSelectedEdges(before);
+    return std::erase_if(selections_, [&](const auto& edge) {
+        const auto endpoints = std::minmax(edge.endpoints[0], edge.endpoints[1]);
+        return hidden_after.contains(endpoints) && !hidden_before.contains(endpoints);
+    }) != 0;
+}
+
 void EdgeSelectorHighlight::enableHighlight()
 {
     if (selections_.empty()) {
@@ -144,27 +181,8 @@ void EdgeSelectorHighlight::enableHighlight()
     }
 
     std::unordered_set<std::pair<vtkIdType, vtkIdType>, EdgePairHash> hidden;
-    if (select_op_.hasHiddenCells()) {
-        for (const auto& edge : selections_)
-            hidden.insert(std::minmax(edge.endpoints[0], edge.endpoints[1]));
-
-        // 可见网格仍引用的端点对可以高亮，原选区始终保留。
-        for (auto* poly : select_op_.visibleSelectionData()) {
-            if (!poly || hidden.empty())
-                continue;
-            auto* original_ids = vtkIdTypeArray::SafeDownCast(poly->GetPointData()->GetArray("vtkOriginalPointIds"));
-            auto* ghosts = poly->GetCellGhostArray();
-            for (vtkIdType id = 0; id < poly->GetNumberOfCells() && !hidden.empty(); ++id) {
-                if (ghosts && (ghosts->GetValue(id) & vtkDataSetAttributes::HIDDENCELL))
-                    continue;
-                if (auto* cell = poly->GetCell(id)) {
-                    forEachCellEdge(*cell, original_ids, [&](vtkIdType, vtkIdType, const auto& endpoints) {
-                        hidden.erase(endpoints);
-                    });
-                }
-            }
-        }
-    }
+    if (select_op_.hasHiddenCells())
+        hidden = invisibleSelectedEdges(select_op_.visibleSelectionData());
 
     std::vector<std::array<vtkIdType, 2>> highlight_edges;
     highlight_edges.reserve(selections_.size());

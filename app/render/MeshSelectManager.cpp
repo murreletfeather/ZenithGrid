@@ -261,6 +261,16 @@ bool MeshSelectManager::clearElementSelection(Index component_id)
     return true;
 }
 
+bool MeshSelectManager::removeHiddenMeshSelection(Index component_id, const MeshActorSelectOp::SelectionData& before)
+{
+    const auto found = component_selectors_.find(component_id);
+    if (found == component_selectors_.end())
+        return false;
+    const bool changed = found->second->removeHiddenSelection(before);
+    found->second->enableHighlight();
+    return changed;
+}
+
 void MeshSelectManager::setMeshIdQuery(const IMeshIdQuery* id_query)
 {
     id_query_ = id_query;

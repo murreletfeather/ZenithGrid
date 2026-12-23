@@ -681,7 +681,6 @@ void QRenderWindow::applyElementOperation(ElementKind kind, ElementOperation ope
 
     if (snapshots.empty() && geometry_updates.empty())
         return;
-    invalidateElementSelection();
     // 场景最终状态在同一渲染回调内安装，旧拾取下标和高亮一并清理。
     dispatch_async([this, revision = selection_revision_, snapshots = std::move(snapshots),
                        geometry_updates = std::move(geometry_updates)](vtkRenderWindow*, vtkUserData user_data) {
@@ -743,7 +742,9 @@ void QRenderWindow::onComponentChanged(Index component_id)
             publishSelection();
         }
     });
-    publishComponentVisibility(component_id);
+    // 有网格时由 loadMeshData 回传；没有网格时在移除快照后通知对象树。
+    if (!mesh_data)
+        publishComponentVisibility(component_id);
 }
 
 void QRenderWindow::setVisibility(Index model_id, bool visibility)
@@ -783,7 +784,7 @@ void QRenderWindow::applyMeshVisibility(Index component_id, bool visibility)
         publishMeshVisibilityUpdate(component_id);
 }
 
-void QRenderWindow::publishMeshVisibilityUpdate(Index component_id, bool preserve_selection)
+void QRenderWindow::publishMeshVisibilityUpdate(Index component_id, MeshVisibilityChange change)
 {
     const auto previous = mesh_snapshots_.at(component_id);
     const auto snapshot = mesh_pipeline_data_.at(component_id)->createSnapshot();
@@ -791,25 +792,34 @@ void QRenderWindow::publishMeshVisibilityUpdate(Index component_id, bool preserv
         return;
 
     mesh_snapshots_[component_id] = snapshot;
-    const bool clear_selection = snapshot->mesh_outputs_rebuilt && !preserve_selection;
+    const bool whole_mesh = change == MeshVisibilityChange::WholeMesh;
+    const bool clear_selection = snapshot->mesh_outputs_rebuilt && whole_mesh;
     if (clear_selection) {
         invalidateElementSelection();
     }
-    dispatch_async([component_id, snapshot, clear_selection, preserve_selection, revision = selection_revision_, this](
+    dispatch_async([component_id, snapshot, clear_selection, whole_mesh, change, revision = selection_revision_, this](
                        vtkRenderWindow*, vtkUserData user_data) {
         auto* vtk = Data::SafeDownCast(user_data);
         if (clear_selection) {
             render_selection_revision_ = revision;
             select_manager_->clearSelection();
         }
-        // 整体关闭只清除当前网格的元素选择；类型操作保留选择。
-        const bool elements_cleared = !snapshot->visible && !clear_selection && !preserve_selection
+        // 整体关闭沿用组件选择清理；局部隐藏比较更新前后的选择输出。
+        const bool elements_cleared = !snapshot->visible && !clear_selection && whole_mesh
             && select_manager_->clearMeshElementSelection(component_id);
+        std::optional<MeshActorSelectOp::SelectionData> before_hide;
+        if (change == MeshVisibilityChange::HideCells && snapshot->visible) {
+            if (auto actor = vtk->mesh_actor_manager_->getComponentActor(component_id))
+                before_hide = MeshActorSelectOp(actor).visibleSelectionData();
+        }
         vtk->mesh_actor_manager_->loadMesh(component_id, snapshot, vtk->renderer_);
-        if (!elements_cleared)
+        bool hidden_selection_removed = false;
+        if (before_hide)
+            hidden_selection_removed = select_manager_->removeHiddenMeshSelection(component_id, *before_hide);
+        else if (!elements_cleared)
             select_manager_->setMeshHighlightVisible(component_id, snapshot->visible);
         select_manager_->refreshComponentHighlight();
-        if (clear_selection || elements_cleared)
+        if (clear_selection || elements_cleared || hidden_selection_removed)
             publishSelection();
     });
 }
@@ -817,7 +827,10 @@ void QRenderWindow::publishMeshVisibilityUpdate(Index component_id, bool preserv
 void QRenderWindow::setGeometryVisibility(Index component_id, bool visibility)
 {
     applyGeometryVisibility(component_id, visibility);
-    publishComponentVisibility(component_id);
+    const auto mesh = mesh_snapshots_.find(component_id);
+    const auto geometry = geometry_visibility_.find(component_id);
+    emit componentVisibilityChanged(component_id, mesh != mesh_snapshots_.end() && mesh->second->visible,
+        geometry != geometry_visibility_.end() && geometry->second);
 }
 
 void QRenderWindow::applyGeometryVisibility(Index component_id, bool visibility)
@@ -933,7 +946,7 @@ void QRenderWindow::setMeshCellVisibility(Index component_id, int dimension, int
     if (!pipeline.setCellTypeVisibility(dimension, cell_type, visible))
         return;
 
-    publishMeshVisibilityUpdate(component_id, true);
+    publishMeshVisibilityUpdate(component_id, visible ? MeshVisibilityChange::ShowCells : MeshVisibilityChange::HideCells);
     publishComponentVisibility(component_id);
 }
 

@@ -252,6 +252,14 @@ void FaceSelectorHighlight::disableHighlight()
     highlight_data_->Modified();
 }
 
+bool FaceSelectorHighlight::removeHiddenSelection(const MeshActorSelectOp::SelectionData&)
+{
+    const auto& hidden = select_op_.hiddenFaceIds();
+    return std::erase_if(selections_, [&](vtkIdType id) {
+        return std::binary_search(hidden.begin(), hidden.end(), id);
+    }) != 0;
+}
+
 void FaceSelectorHighlight::enableHighlight()
 {
     auto* poly = selections_.empty() ? nullptr : visibleFaces(select_op_.getFaceActor());

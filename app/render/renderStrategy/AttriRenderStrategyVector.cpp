@@ -94,7 +94,7 @@ void AttriRenderStrategyVector::render(
     spdlog::error("Attribute {} not found in point, edge, face or solid data.", attr_name);
 }
 
-void AttriRenderStrategyVector::refreshInput(AttributeOperator op, bool reloaded)
+void AttriRenderStrategyVector::refreshInput(AttributeOperator op, const MeshDataSnapshot& previous, const MeshDataSnapshot& current)
 {
     auto* connection = op.getGlyph3DMapper()->GetInputConnection(0, 0);
     auto* glyph = connection ? vtkGlyph3D::SafeDownCast(connection->GetProducer()) : nullptr;
@@ -102,13 +102,60 @@ void AttriRenderStrategyVector::refreshInput(AttributeOperator op, bool reloaded
         return;
 
     // 源网格换代后重新解析同名属性，并沿用原先的箭头缩放。
-    if (reloaded) {
+    if (previous.generation != current.generation) {
         const auto name = attribute_;
         render(op, name, { { "glyph_scale", glyph->GetScaleFactor() } });
         return;
     }
 
-    // 保留既有箭头设置，只替换当前域的单元输入。
+    if (glyphInputChanged(op, previous, current))
+        setGlyphInput(op, *glyph);
+}
+
+bool AttriRenderStrategyVector::glyphInputChanged(AttributeOperator& op,
+    const MeshDataSnapshot& previous, const MeshDataSnapshot& current) const
+{
+    if (domain_ == ElementType::EDGE)
+        return previous.hidden_edge_ids != current.hidden_edge_ids;
+
+    const auto& before_clip = previous.clip;
+    const auto& after_clip = current.clip;
+    const bool clip_changed = before_clip.enabled != after_clip.enabled
+        || (after_clip.enabled && (before_clip.origin != after_clip.origin || before_clip.normal != after_clip.normal));
+    const auto range_changed = [&](ElementType domain) {
+        const auto& before = previous.scalar_config;
+        const auto& after = current.scalar_config;
+        const auto before_range = before ? before->display : std::nullopt;
+        const auto after_range = after ? after->display : std::nullopt;
+        // 聚焦显示范围，颜色映射变化不重建箭头。
+        if (before_range == after_range && (!after_range || before->attribute == after->attribute))
+            return false;
+        const auto affects = [&](const auto& config) {
+            if (!config || !config->display)
+                return false;
+            if (domain == ElementType::VERTEX)
+                return true; // 隔离时点向量取边、面、体输出的点并集。
+            return findScalarAttribute(config->attribute, op.getFacePointData(), op.getEdgeCellData(),
+                       op.getFaceCellData(), op.getSolidCellData()).type == domain;
+        };
+        return affects(before) || affects(after);
+    };
+
+    if (domain_ == ElementType::SOLID)
+        return previous.hidden_solid_ids != current.hidden_solid_ids || clip_changed || range_changed(ElementType::SOLID);
+
+    const bool faces_changed = previous.hidden_face_ids != current.hidden_face_ids;
+    const bool isolation_changed = previous.elements_isolated != current.elements_isolated;
+    if (domain_ == ElementType::FACE)
+        return faces_changed || isolation_changed
+            || (current.elements_isolated && (clip_changed || range_changed(ElementType::FACE)));
+    return faces_changed || isolation_changed || previous.hidden_edge_ids != current.hidden_edge_ids
+        || previous.hidden_solid_ids != current.hidden_solid_ids
+        || (current.elements_isolated && (clip_changed || range_changed(ElementType::VERTEX)));
+}
+
+void AttriRenderStrategyVector::setGlyphInput(AttributeOperator& op, vtkGlyph3D& glyph)
+{
     vtkSmartPointer<vtkPolyData> input;
     switch (domain_) {
     case ElementType::VERTEX: input = op.getPointGlyphInput(attribute_); break;
@@ -120,7 +167,7 @@ void AttriRenderStrategyVector::refreshInput(AttributeOperator op, bool reloaded
         input = nullptr;
     if (!input)
         input = vtkSmartPointer<vtkPolyData>::New();
-    glyph->SetInputData(input);
+    glyph.SetInputData(input);
 }
 
 void AttriRenderStrategyVector::createGlyph3D(AttributeOperator& op, const std::array<double, 3>& color, double scale)
@@ -144,5 +191,5 @@ void AttriRenderStrategyVector::createGlyph3D(AttributeOperator& op, const std::
     glyph_actor->SetMapper(mapper);
     glyph_actor->GetProperty()->SetColor(const_cast<double*>(color.data()));
     glyph_actor->SetVisibility(op.isMeshVisible());
-    refreshInput(op);
+    setGlyphInput(op, *glyph3D);
 }
