@@ -1,17 +1,19 @@
-#include "InpModelHandler.h"
-#include "Core.h"
-#include "MeshData.h"
 #include "ComponentData.h"
+#include "Core.h"
+#include "InpModelHandler.h"
+#include "MeshData.h"
 #include "ModelLayer.h"
+#include "TempFile.h"
 
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <set>
 #include <string>
 #include <vector>
-#include <memory>
 
 #include <spdlog/spdlog.h>
 
@@ -222,6 +224,75 @@ static void require_vertices_equal_for_allfile(const MeshData& mesh, fs::path in
         REQUIRE(approx_eq(v[1], expected[i][1]));
         REQUIRE(approx_eq(v[2], expected[i][2]));
     }
+}
+
+TEST_CASE("InpModelHandler exports multiple components before any INP import")
+{
+    // 由模型直接导出，不能用 readComponents 加载样例来预先初始化编解码器。
+    ComponentDatas components;
+    for (double x : { 0.0, 10.0 }) {
+        auto triangle = std::make_unique<ComponentData>();
+        triangle->mesh = std::make_unique<MeshData>();
+        triangle->mesh->init();
+        triangle->mesh->vertex_positions_ = { { x, 0, 0 }, { x + 1, 0, 0 }, { x, 1, 0 } };
+        triangle->mesh->vertex_count_ = 3;
+        triangle->mesh->face_vertices_ = { 0, 1, 2 };
+        triangle->mesh->face_vertices_offset_ = { 0, 3 };
+        components.push_back(std::move(triangle));
+
+        auto hex = std::make_unique<ComponentData>();
+        hex->mesh = std::make_unique<MeshData>();
+        hex->mesh->init();
+        hex->mesh->vertex_positions_ = {
+            { x, 0, 1 },
+            { x + 1, 0, 1 },
+            { x + 1, 1, 1 },
+            { x, 1, 1 },
+            { x, 0, 2 },
+            { x + 1, 0, 2 },
+            { x + 1, 1, 2 },
+            { x, 1, 2 },
+        };
+        hex->mesh->vertex_count_ = 8;
+        hex->mesh->solid_types_ = { VTK::HEXAHEDRON };
+        hex->mesh->solid_vertices_ = { 0, 1, 2, 3, 4, 5, 6, 7 };
+        hex->mesh->solid_vertices_offset_ = { 0, 8 };
+        components.push_back(std::move(hex));
+    }
+
+    ModelLayer layer;
+    const Index model_id = layer.addModel("mixed", std::move(components));
+    const auto* model = layer.modelById(model_id);
+    REQUIRE(model);
+    const auto& ids = model->componentIds();
+    REQUIRE(ids.size() == 4);
+    InpModelHandler handler;
+    auto path = core::TempFile::instance().path();
+    path.replace_extension(".inp");
+    handler.writeComponents(layer, ids, path);
+
+    // 直接核对文件，防止读写双方都使用内部名称时回环仍然通过。
+    std::ifstream file(path);
+    REQUIRE(file.is_open());
+    std::set<std::string> headers;
+    for (std::string line; std::getline(file, line);) {
+        if (line.starts_with("*ELEMENT"))
+            headers.insert(line);
+    }
+    CHECK(headers == std::set<std::string> { "*ELEMENT, TYPE=S3", "*ELEMENT, TYPE=C3D8" });
+
+    const auto imported = handler.readComponents(path);
+    REQUIRE(imported.has_value());
+    REQUIRE(imported->size() == 1);
+    REQUIRE(imported->front());
+    REQUIRE(imported->front()->mesh);
+    const auto& mesh = *imported->front()->mesh;
+    CHECK(mesh.vertex_count_ == 22);
+    CHECK(mesh.face_vertices_offset_ == std::vector<Index> { 0, 3, 6 });
+    CHECK(mesh.face_vertices_ == std::vector<Index> { 0, 1, 2, 11, 12, 13 });
+    CHECK(mesh.solid_types_ == std::vector<unsigned char> { VTK::HEXAHEDRON, VTK::HEXAHEDRON });
+    CHECK(mesh.solid_vertices_offset_ == std::vector<Index> { 0, 8, 16 });
+    CHECK(mesh.solid_vertices_ == std::vector<Index> { 3, 4, 5, 6, 7, 8, 9, 10, 14, 15, 16, 17, 18, 19, 20, 21 });
 }
 
 TEST_CASE("InpModelHandler plugin Read test.inp ")

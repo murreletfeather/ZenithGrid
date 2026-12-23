@@ -92,7 +92,24 @@ static std::unordered_map<std::string, int> num_nodes_per_cell = {
     { "wedge15", 15 },
 };
 
-static std::unordered_map<std::string, std::string> meshio_to_abaqus_type; // filled on first use
+// 导入、导出插件各自加载编解码器，写出不能依赖先调用 read_abaqus。
+// 多种 Abaqus 单元可对应同一拓扑，缺少原始 TYPE 时用固定的默认值。
+static const std::unordered_map<std::string, std::string> meshio_to_abaqus_type = {
+    { "line", "T3D2" },
+    { "line3", "T3D3" },
+    { "triangle", "S3" },
+    { "triangle6", "STRI65" },
+    { "quad", "S4" },
+    { "quad8", "S8R" },
+    { "quad9", "S9R5" },
+    { "hexahedron", "C3D8" },
+    { "hexahedron20", "C3D20" },
+    { "tetra", "C3D4" },
+    { "tetra4", "C3D4H" },
+    { "tetra10", "C3D10" },
+    { "wedge", "C3D6" },
+    { "wedge15", "C3D15" },
+};
 
 static std::string upper_copy(const std::string& s)
 {
@@ -156,11 +173,6 @@ static Mesh_meshIO read_buffer(std::istream& in, const fs::path& current_file);
 
 Mesh_meshIO read_abaqus(const fs::path& filename)
 {
-    if (meshio_to_abaqus_type.empty()) {
-        for (auto& kv : abaqus_to_meshio_type) {
-            meshio_to_abaqus_type[kv.second] = kv.first;
-        }
-    }
     std::ifstream f(filename);
     if (!f)
         throw std::runtime_error("Cannot open file: " + core::pathUtf8(filename));
