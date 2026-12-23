@@ -258,6 +258,75 @@ TEST_CASE("MModelHandler::attribute round-trip")
     REQUIRE(read_mesh->face_attributes_.at("f_g_1") == ref_g);
 }
 
+TEST_CASE("MModelHandler::writeComponents() merges selected meshes with file-wide indices", "[MModelHandler][Attributes]")
+{
+    systems::io::MModelHandler io;
+    const fs::path path = core::TempFile::instance().path().string() + "_merged.m";
+    ModelLayer layer;
+    auto quad = std::make_unique<MeshData>();
+    quad->init();
+    quad->vertex_positions_ = { { 10, 0, 0 }, { 11, 0, 0 }, { 11, 1, 0 }, { 10, 1, 0 } };
+    quad->face_vertices_ = { 0, 1, 2, 3 };
+    quad->face_vertices_offset_ = { 0, 4 };
+    quad->edge_vertices_ = { 3, 0 };
+    quad->vertex_attributes_["v_weight_1"] = { 4, 5, 6, 7 };
+    quad->face_attributes_["f_data_2"] = { 8, 9 };
+    quad->edge_attributes_["e_sharp_1"] = { 1 };
+    const auto quad_id = addMeshModelAndGetComponentIds(layer, std::move(quad)).front();
+
+    auto tri = std::make_unique<MeshData>();
+    tri->init();
+    tri->vertex_positions_ = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 } };
+    tri->face_vertices_ = { 0, 1, 2 };
+    tri->face_vertices_offset_ = { 0, 3 };
+    tri->edge_vertices_ = { 1, 2 };
+    tri->vertex_attributes_["v_weight_1"] = { 1, 2, 3 };
+    tri->face_attributes_["f_data_1"] = { 7 };
+    const auto tri_id = addMeshModelAndGetComponentIds(layer, std::move(tri)).front();
+
+    // 按选择顺序写出。读取器不依赖面号，另查文件中两面的编号及点号。
+    io.writeComponents(layer, { tri_id, quad_id }, path);
+    std::ifstream input(path);
+    REQUIRE(input.is_open());
+    std::vector<std::string> faces;
+    std::string line;
+    while (std::getline(input, line)) {
+        if (line.starts_with("Face "))
+            faces.push_back(line);
+    }
+    REQUIRE(faces == std::vector<std::string> { "Face 1 1 2 3 {data=(7)}", "Face 2 4 5 6 7 {data=(8 9)}" });
+
+    const auto components = io.readComponents(path);
+    REQUIRE(components.has_value());
+    REQUIRE(components->size() == 1);
+    const MeshData* mesh = requireReadableMeshModel(*components);
+    REQUIRE(mesh->vertex_count_ == 7);
+    CHECK(mesh->vertex_positions_.at(0)[0] == 0);
+    CHECK(mesh->vertex_positions_.at(3)[0] == 10);
+    CHECK(mesh->face_vertices_ == std::vector<Index> { 0, 1, 2, 3, 4, 5, 6 });
+    CHECK(mesh->face_vertices_offset_ == std::vector<Index> { 0, 3, 7 });
+    CHECK(mesh->edge_vertices_ == std::vector<Index> { 1, 2, 6, 3 });
+    CHECK(mesh->vertex_attributes_.at("v_weight_1") == std::vector<double> { 1, 2, 3, 4, 5, 6, 7 });
+    CHECK(mesh->face_attributes_.at("f_data_1") == std::vector<double> { 7, 0 });
+    CHECK(mesh->face_attributes_.at("f_data_2") == std::vector<double> { 0, 0, 8, 9 });
+    CHECK(mesh->edge_attributes_.at("e_sharp_1") == std::vector<double> { 0, 1 });
+}
+
+TEST_CASE("MModelHandler::writeComponents() rejects cross-component vertex references before writing", "[MModelHandler][Errors]")
+{
+    systems::io::MModelHandler io;
+    const fs::path path = core::TempFile::instance().path().string() + "_invalid_reference.m";
+    ModelLayer layer;
+    auto first = std::make_unique<MeshData>(MakeSurfaceTriMesh());
+    // 第一份网格只有 4 个点，错误的局部下标 4 会指向下一份网格的首点。
+    SECTION("Face") { first->face_vertices_[0] = 4; }
+    SECTION("Edge") { first->edge_vertices_ = { 1, 4 }; }
+    const auto first_id = addMeshModelAndGetComponentIds(layer, std::move(first)).front();
+    const auto second_id = addMeshModelAndGetComponentIds(layer, std::make_unique<MeshData>(MakeSurfaceTriMesh())).front();
+    REQUIRE_THROWS_AS(io.writeComponents(layer, { first_id, second_id }, path), std::runtime_error);
+    CHECK_FALSE(fs::exists(path));
+}
+
 TEST_CASE("MModelHandler::writeComponents() without patches preserves faces")
 {
     systems::io::MModelHandler io;

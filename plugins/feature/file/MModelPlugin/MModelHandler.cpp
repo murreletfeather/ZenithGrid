@@ -388,60 +388,79 @@ void MModelHandler::writeComponents(const ModelLayer& mgr,
         return;
     }
 
-    // .m：当前实现只支持导出单个 component
-    if (component_ids.size() != 1) {
-        spdlog::warn("MModelHandler: .m export only supports 1 component; got {}, will export the first one.",
-            component_ids.size());
+    // .m 按一个网格写出。只记录各组件的起始点号，避免复制网格或合并属性表。
+    struct MeshPart {
+        const MeshData& mesh;
+        size_t first_vertex;
+    };
+    std::vector<MeshPart> parts;
+    parts.reserve(component_ids.size());
+    size_t vertex_count = 0;
+    for (Index cid : component_ids) {
+        const auto* component = mgr.findComponent(cid);
+        if (!component || !component->mesh) {
+            spdlog::warn("MModelHandler: component {} missing or has no mesh, skip", cid);
+            continue;
+        }
+        const MeshData& mesh = *component->mesh;
+        if (mesh.vertex_positions_.size() > std::numeric_limits<Index>::max() - vertex_count)
+            throw std::overflow_error("MModelHandler: too many vertices for .m file indices");
+
+        // 越界的局部点号加上偏移后可能恰好指向相邻组件，写文件前先拒绝这类连接。
+        const auto invalid_point = [&mesh](Index id) {
+            return id < 0 || static_cast<size_t>(id) >= mesh.vertex_positions_.size();
+        };
+        if (std::any_of(mesh.face_vertices_.begin(), mesh.face_vertices_.end(), invalid_point)
+            || std::any_of(mesh.edge_vertices_.begin(), mesh.edge_vertices_.end(), invalid_point))
+            throw std::runtime_error("MModelHandler: invalid local vertex index in component " + std::to_string(cid));
+
+        parts.push_back({ mesh, vertex_count + 1 });
+        vertex_count += mesh.vertex_positions_.size();
     }
-
-    const Index cid = component_ids.front();
-
-    const ComponentData* comp = mgr.findComponent(cid);
-    if (!comp) {
-        spdlog::error("MModelHandler: component {} not found", cid);
+    if (parts.empty()) {
+        spdlog::error("MModelHandler: no mesh component to export");
         return;
     }
-    if (!comp->mesh) {
-        spdlog::error("MModelHandler: component {} has no mesh, cannot export .m", cid);
-        return;
-    }
 
-    const MeshData& mesh = *comp->mesh;
     std::ofstream ofs(path);
     if (!ofs) {
         spdlog::error("MModelHandler: failed to open output file: {}", core::pathUtf8(path));
         return;
     }
 
-    // MeshData 自包含（vertex_positions_ 常驻坐标、连通性存局部点索引），
-    // .m 顶点/面 id 从 1 开始，局部点索引 +1 即为文件顶点 id；
-    // 点/面/边属性按 v_ / f_ / e_ 前缀与分量数后缀还原为 {...} 属性段。
+    // 所有组件共用文件点号和面号，属性仍按组件内的局部下标读取。
     // 保留 double 往返所需的有效数字，避免能量等高精度属性在文本导出时被截断。
     ofs << std::setprecision(std::numeric_limits<double>::max_digits10);
-    const size_t face_count = mesh.face_vertices_offset_.empty() ? 0 : mesh.face_vertices_offset_.size() - 1;
-    const size_t edge_count = mesh.edge_vertices_.size() / 2;
-    const std::vector<MAttribute> vertex_attributes = collectAttributes(mesh.vertex_attributes_, "v_", mesh.vertex_positions_.size());
-    const std::vector<MAttribute> face_attributes = collectAttributes(mesh.face_attributes_, "f_", face_count);
-    const std::vector<MAttribute> edge_attributes = collectAttributes(mesh.edge_attributes_, "e_", edge_count);
-
-    for (size_t i = 0; i < mesh.vertex_positions_.size(); ++i) {
-        const auto& p = mesh.vertex_positions_[i];
-        ofs << "Vertex " << i + 1 << " " << p[0] << " " << p[1] << " " << p[2];
-        writeTrait(ofs, vertex_attributes, i);
-        ofs << "\n";
+    for (const auto& [mesh, first_vertex] : parts) {
+        const auto attributes = collectAttributes(mesh.vertex_attributes_, "v_", mesh.vertex_positions_.size());
+        for (size_t i = 0; i < mesh.vertex_positions_.size(); ++i) {
+            const auto& p = mesh.vertex_positions_[i];
+            ofs << "Vertex " << first_vertex + i << " " << p[0] << " " << p[1] << " " << p[2];
+            writeTrait(ofs, attributes, i);
+            ofs << "\n";
+        }
     }
-    for (size_t f = 0; f < face_count; ++f) {
-        ofs << "Face " << f + 1;
-        for (Index k = mesh.face_vertices_offset_[f]; k < mesh.face_vertices_offset_[f + 1]; ++k)
-            ofs << " " << mesh.face_vertices_[k] + 1;
-        writeTrait(ofs, face_attributes, f);
-        ofs << "\n";
+    size_t next_face = 1;
+    for (const auto& [mesh, first_vertex] : parts) {
+        const size_t face_count = mesh.face_vertices_offset_.empty() ? 0 : mesh.face_vertices_offset_.size() - 1;
+        const auto attributes = collectAttributes(mesh.face_attributes_, "f_", face_count);
+        for (size_t f = 0; f < face_count; ++f) {
+            ofs << "Face " << next_face++;
+            for (Index k = mesh.face_vertices_offset_[f]; k < mesh.face_vertices_offset_[f + 1]; ++k)
+                ofs << " " << first_vertex + mesh.face_vertices_[k];
+            writeTrait(ofs, attributes, f);
+            ofs << "\n";
+        }
     }
     // Edge 行只有两个端点编号，无独立边编号；属性按显式边单元顺序输出。
-    for (size_t e = 0; e < edge_count; ++e) {
-        ofs << "Edge " << mesh.edge_vertices_[2 * e] + 1 << " " << mesh.edge_vertices_[2 * e + 1] + 1;
-        writeTrait(ofs, edge_attributes, e);
-        ofs << "\n";
+    for (const auto& [mesh, first_vertex] : parts) {
+        const size_t edge_count = mesh.edge_vertices_.size() / 2;
+        const auto attributes = collectAttributes(mesh.edge_attributes_, "e_", edge_count);
+        for (size_t e = 0; e < edge_count; ++e) {
+            ofs << "Edge " << first_vertex + mesh.edge_vertices_[2 * e] << " " << first_vertex + mesh.edge_vertices_[2 * e + 1];
+            writeTrait(ofs, attributes, e);
+            ofs << "\n";
+        }
     }
 }
 
