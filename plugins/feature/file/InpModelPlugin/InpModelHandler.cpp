@@ -1,23 +1,133 @@
 /**
  * @file InpModelHandler.cpp
- * @brief 使用mesh库实现的inp文件读写功能，侧重于实现写出功能
- *
+ * @brief Abaqus INP 网格与模型组件之间的转换。
  */
 #include "InpModelHandler.h"
+#include "ComponentData.h"
 #include "Core.h"
 #include "MeshData.h"
-#include "ComponentData.h"
 #include "ModelLayer.h"
 
+#include <algorithm>
+#include <limits>
+#include <memory>
+#include <numeric>
 #include <spdlog/spdlog.h>
+#include <stdexcept>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "AbaqusPrecessConverter.h"
 #include "abaqus_io.h"
-#include <fstream>
-#include <memory>
-#include <vector>
 
 namespace systems::io {
+namespace {
+    std::string componentSetName(size_t index)
+    {
+        return std::string(componentSetPrefix) + std::to_string(index + 1);
+    }
+
+    std::unique_ptr<ComponentData> makeComponent(const Mesh_meshIO& source, const std::string& name)
+    {
+        auto component = std::make_unique<ComponentData>();
+        component->id = -1;
+        component->name = name;
+        component->mesh = std::make_unique<MeshData>();
+        convert_abaqus_to_meshdata(source, *component->mesh);
+        return component;
+    }
+
+    // 只恢复本插件写出的完整分区。第三方材料集、约束集可以重叠，不能用来推断组件。
+    ComponentDatas readComponentsBySet(Mesh_meshIO& source)
+    {
+        ComponentDatas components;
+        if (!source.point_sets.contains(componentSetName(0)) || !source.point_sets.contains(componentSetName(1))
+            || std::any_of(source.cells.begin(), source.cells.end(), [](const auto& block) { return block.component_set.empty(); })) {
+            components.push_back(makeComponent(source, "Comp_0"));
+            return components;
+        }
+
+        // 同一组件可以有多个单元类型，甚至只有节点；按节点集的顺序恢复原局部编号。
+        std::unordered_map<std::string, std::vector<CellBlock>> blocks;
+        for (auto& block : source.cells)
+            blocks[block.component_set].push_back(std::move(block));
+
+        std::vector<int> local_ids(source.points.size(), -1);
+        size_t point_count = 0;
+        for (size_t i = 0; i < source.point_sets.size(); ++i) {
+            const auto key = componentSetName(i);
+            const auto set = source.point_sets.find(key);
+            if (set == source.point_sets.end())
+                break;
+
+            Mesh_meshIO part;
+            const auto& ids = set->second;
+            part.points.reserve(ids.size());
+            for (const int id : ids) {
+                if (id < 0 || static_cast<size_t>(id) >= source.points.size() || local_ids[id] != -1)
+                    throw std::runtime_error("INP 组件节点集包含重复或越界的节点。");
+                local_ids[id] = static_cast<int>(part.points.size());
+                part.points.push_back(std::move(source.points[id]));
+            }
+            point_count += ids.size();
+
+            // 仅允许本组的局部点号，避免把相邻组件的点错误地接入当前单元。
+            if (auto it = blocks.find(key); it != blocks.end()) {
+                part.cells = std::move(it->second);
+                blocks.erase(it);
+                for (auto& block : part.cells) {
+                    for (auto& row : block.data) {
+                        for (int& id : row) {
+                            if (id < 0 || static_cast<size_t>(id) >= local_ids.size() || local_ids[id] < 0)
+                                throw std::runtime_error("INP 单元引用了其他组件的节点。");
+                            id = local_ids[id];
+                        }
+                    }
+                }
+            }
+            for (const int id : ids)
+                local_ids[id] = -2; // 已分配给先前组件，后续组件不可再使用。
+            const auto name = source.component_names.find(key);
+            components.push_back(makeComponent(part, name == source.component_names.end() ? key : name->second));
+        }
+        if (point_count != source.points.size() || !blocks.empty())
+            throw std::runtime_error("INP 组件分组未覆盖全部节点或单元。");
+        return components;
+    }
+
+    void appendComponent(Mesh_meshIO& output, const ComponentData& component, const std::string& key)
+    {
+        const auto& mesh = *component.mesh;
+        if (mesh.vertex_positions_.size() != static_cast<size_t>(mesh.vertex_count_)
+            || output.points.size() > static_cast<size_t>(std::numeric_limits<int>::max() - mesh.vertex_count_))
+            throw std::runtime_error("INP 组件的节点数量无效或超出编号范围。");
+
+        // 每个组件独立转换，避免相同类型（尤其是显式边）跨组件复用单元块。
+        Mesh_meshIO part;
+        convert_meshdata_to_abaqus(mesh, part);
+        const auto base = static_cast<int>(output.points.size());
+        if (!key.empty()) {
+            auto& nodes = output.point_sets[key];
+            nodes.resize(part.points.size());
+            std::iota(nodes.begin(), nodes.end(), base);
+            output.component_names.emplace(key, component.name);
+        }
+        for (auto& point : part.points)
+            output.points.push_back(std::move(point));
+        for (auto& block : part.cells) {
+            block.component_set = key;
+            for (auto& row : block.data) {
+                for (int& id : row) {
+                    if (id < 0 || id >= mesh.vertex_count_)
+                        throw std::runtime_error("INP 单元引用了无效的组件局部节点。");
+                    id += base;
+                }
+            }
+            output.cells.push_back(std::move(block));
+        }
+    }
+}
 
 std::optional<ComponentDatas> InpModelHandler::readComponents(const fs::path& path)
 {
@@ -26,22 +136,8 @@ std::optional<ComponentDatas> InpModelHandler::readComponents(const fs::path& pa
             spdlog::error("InpModelHandler::readComponents: relative paths with .. are not allowed");
             return std::nullopt;
         }
-        Mesh_meshIO abaqus_mesh = read_abaqus(path);
-        auto mesh = std::make_unique<MeshData>();
-        mesh->init();
-        convert_abaqus_to_meshdata(abaqus_mesh, *mesh);
-
-        auto c = std::make_unique<ComponentData>();
-        c->id = -1;
-        c->name = "Comp_0";
-        c->mesh = std::move(mesh);
-
-        ComponentDatas comps;
-        comps.push_back(std::move(c));
-
-        spdlog::debug("readComponents: point_sets.size() = {}", abaqus_mesh.point_sets.size());
-        spdlog::debug("readComponents: cell_sets.size() = {}", abaqus_mesh.cell_sets.size());
-        return comps;
+        auto mesh = read_abaqus(path);
+        return readComponentsBySet(mesh);
     } catch (const std::exception& e) {
         spdlog::error("InpModelHandler::readComponents: exception reading {}: {}", core::pathUtf8(path), e.what());
         return std::nullopt;
@@ -52,161 +148,27 @@ void InpModelHandler::writeComponents(const ModelLayer& mgr,
     const std::vector<Index>& component_ids,
     const fs::path& path)
 {
-    try {
-        if (path.u8string().find(u8"..") != std::u8string::npos) {
-            spdlog::error("InpModelHandler::writeComponents: relative paths with .. are not allowed");
-            return;
+    if (path.u8string().find(u8"..") != std::u8string::npos)
+        throw std::runtime_error("INP 输出路径不能包含 ..。");
+
+    std::vector<const ComponentData*> parts;
+    for (Index id : component_ids) {
+        const auto* component = mgr.findComponent(id);
+        if (!component || !component->mesh || component->mesh->vertex_count_ <= 0) {
+            spdlog::warn("InpModelHandler: component {} has no mesh vertices, skip", id);
+            continue;
         }
-        if (component_ids.empty()) {
-            spdlog::error("InpModelHandler::writeComponents called with empty component_ids");
-            return;
-        }
-
-        Mesh_meshIO abaqus_mesh;
-
-        size_t total_vertex_count = 0;
-
-        for (Index cid : component_ids) {
-            const ComponentData* comp = mgr.findComponent(cid);
-            if (!comp) {
-                spdlog::warn("InpModelHandler: component {} not found, skip", cid);
-                continue;
-            }
-            if (!comp->mesh) {
-                spdlog::warn("InpModelHandler: component {} has no mesh, skip", cid);
-                continue;
-            }
-
-            const MeshData& m = *comp->mesh;
-            const Index cnt = m.vertex_count_;
-            if (cnt <= 0) {
-                spdlog::warn("InpModelHandler: component {} has no vertices, skip", cid);
-                continue;
-            }
-
-            // MeshData 自包含：坐标直接拷贝；连通性为组件内局部点索引，
-            // 文件序号 = 本组件基址 vertex_base + 局部 id
-            const Index vertex_base = static_cast<Index>(total_vertex_count);
-            for (Index i = 0; i < cnt; ++i) {
-                const auto& p = m.vertex_positions_[static_cast<size_t>(i)];
-                abaqus_mesh.points.push_back({ p[0], p[1], p[2] });
-            }
-            total_vertex_count += cnt;
-
-            if (!m.solid_vertices_offset_.empty()) {
-                const auto& offsets = m.solid_vertices_offset_;
-                size_t nsolids = offsets.size() > 0 ? offsets.size() - 1 : 0;
-                std::unordered_map<std::string, size_t> block_index_by_type;
-
-                for (size_t i = 0; i < nsolids; ++i) {
-                    Index start = offsets[i];
-                    Index end = offsets[i + 1];
-                    std::vector<int> nodes;
-                    nodes.reserve(end - start);
-                    for (Index k = start; k < end; ++k) {
-                        nodes.push_back(static_cast<int>(vertex_base + m.solid_vertices_[static_cast<size_t>(k)]));
-                    }
-
-                    unsigned char vtk_type = 0;
-                    if (i < m.solid_types_.size())
-                        vtk_type = m.solid_types_[i];
-                    std::string meshio_type = meshio_type_from_vtk(vtk_type);
-
-                    size_t block_idx;
-                    auto it = block_index_by_type.find(meshio_type);
-                    if (it == block_index_by_type.end()) {
-                        CellBlock cb;
-                        cb.type = meshio_type;
-                        cb.data.clear();
-                        cb.abaqus_type.clear();
-                        abaqus_mesh.cells.push_back(std::move(cb));
-                        block_idx = abaqus_mesh.cells.size() - 1;
-                        block_index_by_type.emplace(meshio_type, block_idx);
-                    } else {
-                        block_idx = it->second;
-                    }
-                    abaqus_mesh.cells[block_idx].data.push_back(std::move(nodes));
-                }
-            }
-
-            if (!m.face_vertices_offset_.empty()) {
-                const auto& foffsets = m.face_vertices_offset_;
-                size_t nfaces = foffsets.size() > 0 ? foffsets.size() - 1 : 0;
-                if (nfaces > 0) {
-                    std::unordered_map<std::string, size_t> face_block_idx;
-                    for (size_t i = 0; i < nfaces; ++i) {
-                        Index s = foffsets[i];
-                        Index e = foffsets[i + 1];
-                        size_t cnt = e - s;
-                        std::string type;
-                        if (cnt == 3)
-                            type = "triangle";
-                        else if (cnt == 4)
-                            type = "quad";
-                        else
-                            type = "CPE6";
-
-                        std::vector<int> nodes;
-                        nodes.reserve(cnt);
-                        for (Index k = s; k < e; ++k) {
-                            nodes.push_back(static_cast<int>(vertex_base + m.face_vertices_[static_cast<size_t>(k)]));
-                        }
-
-                        size_t idx;
-                        auto it = face_block_idx.find(type);
-                        if (it == face_block_idx.end()) {
-                            CellBlock cb;
-                            cb.type = type;
-                            cb.data.clear();
-                            cb.abaqus_type.clear();
-                            abaqus_mesh.cells.push_back(std::move(cb));
-                            idx = abaqus_mesh.cells.size() - 1;
-                            face_block_idx.emplace(type, idx);
-                        } else {
-                            idx = it->second;
-                        }
-                        abaqus_mesh.cells[idx].data.push_back(std::move(nodes));
-                    }
-                }
-            }
-
-            if (!m.edge_vertices_.empty()) {
-                size_t nedges = m.edge_vertices_.size() / 2;
-                if (nedges > 0) {
-                    std::string type = "line";
-                    size_t idx = abaqus_mesh.cells.size();
-                    bool found = false;
-                    for (size_t i = 0; i < abaqus_mesh.cells.size(); ++i) {
-                        if (abaqus_mesh.cells[i].type == type) {
-                            idx = i;
-                            found = true;
-                            break;
-                        }
-                    }
-                    if (!found) {
-                        CellBlock cb;
-                        cb.type = type;
-                        cb.data.clear();
-                        cb.abaqus_type.clear();
-                        abaqus_mesh.cells.push_back(std::move(cb));
-                        idx = abaqus_mesh.cells.size() - 1;
-                    }
-                    for (size_t i = 0; i < nedges; ++i) {
-                        std::vector<int> nodes;
-                        nodes.push_back(static_cast<int>(vertex_base + m.edge_vertices_[2 * i]));
-                        nodes.push_back(static_cast<int>(vertex_base + m.edge_vertices_[2 * i + 1]));
-                        abaqus_mesh.cells[idx].data.push_back(std::move(nodes));
-                    }
-                }
-            }
-        }
-
-        write_abaqus(path, abaqus_mesh);
-        spdlog::info("InpModelHandler::writeComponents: wrote Abaqus .inp to {}", core::pathUtf8(path));
-        spdlog::info("writeComponents: abaqus_mesh.point_sets.size() = {}", abaqus_mesh.point_sets.size());
-    } catch (const std::exception& e) {
-        spdlog::error("InpModelHandler::writeComponents: exception writing {}: {}", core::pathUtf8(path), e.what());
+        parts.push_back(component);
     }
+    if (parts.empty())
+        throw std::runtime_error("没有可导出的网格节点，请先生成网格再导出 Abaqus INP。");
+
+    // 单组件沿用原有的平铺文件。多组件仍使用全局唯一编号，额外写入对应的节点集与单元集。
+    Mesh_meshIO output;
+    for (size_t i = 0; i < parts.size(); ++i)
+        appendComponent(output, *parts[i], parts.size() == 1 ? std::string() : componentSetName(i));
+    write_abaqus(path, output);
+    spdlog::info("InpModelHandler::writeComponents: wrote Abaqus .inp to {}", core::pathUtf8(path));
 }
 
 } // namespace systems::io

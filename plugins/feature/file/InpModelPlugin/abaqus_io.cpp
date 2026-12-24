@@ -5,8 +5,9 @@
 #include <cctype>
 #include <filesystem>
 #include <fstream>
-#include <sstream>
+#include <numeric>
 #include <spdlog/spdlog.h>
+#include <sstream>
 
 namespace fs = std::filesystem;
 
@@ -207,6 +208,11 @@ static Mesh_meshIO read_buffer(std::istream& in, const fs::path& current_file)
 
     while (!line.empty()) {
         if (line.rfind("**", 0) == 0) { // comment
+            if (line.starts_with("** ") && std::string_view(line).substr(3).starts_with(componentSetPrefix)) {
+                const auto delimiter = line.find(": ");
+                if (delimiter != std::string::npos)
+                    mesh.component_names[line.substr(3, delimiter - 3)] = line.substr(delimiter + 2);
+            }
             line = readline_trimmed(in);
             continue;
         }
@@ -343,20 +349,22 @@ static Mesh_meshIO read_buffer(std::istream& in, const fs::path& current_file)
             }
             CellBlock cb;
             cb.type = cell_type;
-            cb.data = elems;
+            cb.data = std::move(elems);
             cb.abaqus_type = etype;
-            cells.push_back(cb);
-            cell_ids.push_back(local_ids);
-            std::unordered_map<int, int> empty_map;
-            if (params.find("ELSET") != params.end()) {
-                std::string nm = params["ELSET"];
-                int n_elems = elems.size();
-                std::vector<int> all_idx(n_elems);
-                for (int i = 0; i < n_elems; ++i)
-                    all_idx[i] = i;
-                cell_sets_element[nm] = all_idx;
-                cell_sets_element_order.push_back(nm);
+            if (const auto it = params.find("ELSET"); it != params.end()) {
+                const auto& nm = it->second;
+                // 组件标签属于整个单元块。同一组件可能有多个块，不展开成集合与块的笛卡尔积。
+                if (nm.starts_with(componentSetPrefix)) {
+                    cb.component_set = nm;
+                } else {
+                    auto& indices = cell_sets_element[nm];
+                    indices.resize(cb.data.size());
+                    std::iota(indices.begin(), indices.end(), 0);
+                    cell_sets_element_order.push_back(nm);
+                }
             }
+            cells.push_back(std::move(cb));
+            cell_ids.push_back(std::move(local_ids));
         } else if (key == "NSET") {
             auto params = get_param_map(line, { "NSET" });
             std::string name = params["NSET"];
@@ -455,6 +463,20 @@ static Mesh_meshIO read_buffer(std::istream& in, const fs::path& current_file)
                         // append element-level
                         // will be fixed later
                         cell_sets[name].push_back(cell_sets_element[sn]);
+                    } else if (sn.starts_with(componentSetPrefix)) {
+                        // 只有在其他 ELSET 显式引用组件时才展开其所有单元块。
+                        auto& indices = cell_sets[name];
+                        indices.resize(cells.size());
+                        bool found = false;
+                        for (size_t i = 0; i < cells.size(); ++i) {
+                            if (cells[i].component_set == sn) {
+                                indices[i].resize(cells[i].data.size());
+                                std::iota(indices[i].begin(), indices[i].end(), 0);
+                                found = true;
+                            }
+                        }
+                        if (!found)
+                            throw std::runtime_error("Unknown cell set '" + sn + "'");
                     } else {
                         throw std::runtime_error(std::string("Unknown cell set '") + sn + "'");
                     }
@@ -494,20 +516,16 @@ static Mesh_meshIO read_buffer(std::istream& in, const fs::path& current_file)
                 // merge points and cells into current containers
                 int new_point_id = (int)points.size();
                 for (auto& p : out.points)
-                    points.push_back(p);
+                    points.push_back(std::move(p));
+                mesh.component_names.merge(out.component_names);
                 for (auto& cb : out.cells) {
-                    CellBlock nb;
-                    nb.type = cb.type;
-                    nb.abaqus_type = cb.abaqus_type;
-                    nb.data.reserve(cb.data.size());
+                    // 保留被包含文件的组件集合，只平移节点编号。
                     for (auto& row : cb.data) {
-                        std::vector<int> r2;
-                        r2.reserve(row.size());
-                        for (int nid : row)
-                            r2.push_back(nid + new_point_id);
-                        nb.data.push_back(r2);
+                        for (int& nid : row)
+                            nid += new_point_id;
                     }
-                    cells.push_back(nb);
+                    cells.push_back(std::move(cb));
+                    cell_ids.emplace_back();
                 }
                 // merge point_sets, shifting indices
                 for (auto& kv : out.point_sets) {
@@ -605,7 +623,10 @@ void write_abaqus(const fs::path& filename, const Mesh_meshIO& mesh, const std::
             if (it != meshio_to_abaqus_type.end())
                 name = it->second;
         }
-        f << "*ELEMENT, TYPE=" << name << "\n";
+        f << "*ELEMENT, TYPE=" << name;
+        if (!cell_block.component_set.empty())
+            f << ", ELSET=" << cell_block.component_set;
+        f << '\n';
         for (auto& row : cell_block.data) {
             ++eid;
             f << eid;
@@ -638,21 +659,25 @@ void write_abaqus(const fs::path& filename, const Mesh_meshIO& mesh, const std::
         }
         offset += (int)mesh.cells[ic].data.size();
     }
-    for (auto& kv : mesh.point_sets) {
-        auto& k = kv.first;
-        auto& v = kv.second;
-        std::vector<std::string> nds;
-        nds.reserve(v.size());
-        for (int i : v)
-            nds.push_back(std::to_string(i + 1));
+    for (const auto& [k, nodes] : mesh.point_sets) {
+        if (const auto it = mesh.component_names.find(k); it != mesh.component_names.end()) {
+            auto name = it->second;
+            // 组件名不得换行插入新的 Abaqus 关键字。
+            std::replace(name.begin(), name.end(), '\r', ' ');
+            std::replace(name.begin(), name.end(), '\n', ' ');
+            f << "** " << k << ": " << name << '\n';
+        }
         f << "*NSET, NSET=" << k << "\n";
-        for (std::size_t i = 0; i < nds.size(); i += nnl) {
-            for (std::size_t j = i; j < std::min(nds.size(), i + nnl); ++j) {
+        for (std::size_t i = 0; i < nodes.size(); i += nnl) {
+            for (std::size_t j = i; j < std::min(nodes.size(), i + nnl); ++j) {
                 if (j > i)
                     f << ",";
-                f << nds[j];
+                f << nodes[j] + 1;
             }
             f << "\n";
         }
     }
+    f.close();
+    if (!f)
+        throw std::runtime_error("Cannot finish writing: " + core::pathUtf8(filename));
 }

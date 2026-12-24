@@ -7,6 +7,7 @@
 
 #include <array>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -232,6 +233,7 @@ TEST_CASE("InpModelHandler exports multiple components before any INP import")
     ComponentDatas components;
     for (double x : { 0.0, 10.0 }) {
         auto triangle = std::make_unique<ComponentData>();
+        triangle->name = "Surface " + std::to_string(components.size());
         triangle->mesh = std::make_unique<MeshData>();
         triangle->mesh->init();
         triangle->mesh->vertex_positions_ = { { x, 0, 0 }, { x + 1, 0, 0 }, { x, 1, 0 } };
@@ -241,6 +243,7 @@ TEST_CASE("InpModelHandler exports multiple components before any INP import")
         components.push_back(std::move(triangle));
 
         auto hex = std::make_unique<ComponentData>();
+        hex->name = "Hex " + std::to_string(components.size());
         hex->mesh = std::make_unique<MeshData>();
         hex->mesh->init();
         hex->mesh->vertex_positions_ = {
@@ -275,24 +278,122 @@ TEST_CASE("InpModelHandler exports multiple components before any INP import")
     std::ifstream file(path);
     REQUIRE(file.is_open());
     std::set<std::string> headers;
+    std::set<std::string> node_sets;
     for (std::string line; std::getline(file, line);) {
         if (line.starts_with("*ELEMENT"))
             headers.insert(line);
+        if (line.starts_with("*NSET"))
+            node_sets.insert(line);
     }
-    CHECK(headers == std::set<std::string> { "*ELEMENT, TYPE=S3", "*ELEMENT, TYPE=C3D8" });
+    CHECK(headers == std::set<std::string> { "*ELEMENT, TYPE=S3, ELSET=ZG_COMPONENT_1", "*ELEMENT, TYPE=C3D8, ELSET=ZG_COMPONENT_2", "*ELEMENT, TYPE=S3, ELSET=ZG_COMPONENT_3", "*ELEMENT, TYPE=C3D8, ELSET=ZG_COMPONENT_4" });
+    CHECK(node_sets.size() == 4);
 
     const auto imported = handler.readComponents(path);
     REQUIRE(imported.has_value());
+    REQUIRE(imported->size() == 4);
+    for (size_t i = 0; i < ids.size(); ++i) {
+        const auto* source = layer.findComponent(ids[i]);
+        const auto& copy = imported->at(i);
+        REQUIRE(copy->mesh);
+        CHECK(copy->name == source->name);
+        CHECK(copy->mesh->vertex_positions_ == source->mesh->vertex_positions_);
+        CHECK(meshes_equal(*source->mesh, *copy->mesh));
+    }
+}
+
+TEST_CASE("InpModelHandler keeps mixed element blocks, loose nodes and duplicate component names")
+{
+    ComponentDatas components;
+    for (double z : { 0., 1., 2., 3. }) {
+        auto part = std::make_unique<ComponentData>();
+        part->name = "板, A";
+        part->mesh = std::make_unique<MeshData>();
+        auto& mesh = *part->mesh;
+        mesh.init();
+        mesh.vertex_positions_ = { { 0, 0, 0 }, { 1, 0, z }, { 0, 1, z }, { 1, 1, z }, { 2, 2, z } };
+        mesh.vertex_count_ = 5;
+        mesh.face_vertices_ = { 2, 0, 1, 1, 3, 2 };
+        mesh.face_vertices_offset_ = { 0, 3, 6 };
+        mesh.edge_vertices_ = { 0, 3 };
+        components.push_back(std::move(part));
+    }
+    ModelLayer layer;
+    const auto model_id = layer.addModel("parts", std::move(components));
+    const auto& ids = layer.modelById(model_id)->componentIds();
+    const std::vector<Index> selected { ids[3], ids[1], ids[0], ids[2] };
+    InpModelHandler handler;
+    auto path = core::TempFile::instance().path();
+    path.replace_extension(".inp");
+    handler.writeComponents(layer, selected, path);
+    const auto imported = handler.readComponents(path);
+    REQUIRE(imported);
+    REQUIRE(imported->size() == selected.size());
+    for (size_t i = 0; i < selected.size(); ++i) {
+        const auto& copy = imported->at(i);
+        const auto* source = layer.findComponent(selected[i]);
+        REQUIRE(copy->mesh);
+        CHECK(copy->name == source->name);
+        CHECK(copy->mesh->vertex_positions_ == source->mesh->vertex_positions_);
+        CHECK(copy->mesh->edge_vertices_ == source->mesh->edge_vertices_);
+        CHECK(meshes_equal(*source->mesh, *copy->mesh));
+    }
+}
+
+TEST_CASE("InpModelHandler leaves ordinary Abaqus node and element sets in one component")
+{
+    auto path = core::TempFile::instance().path();
+    path.replace_extension(".inp");
+    std::ofstream(path) << "*NODE\n1,0,0,0\n2,1,0,0\n3,1,1,0\n4,0,1,0\n"
+                           "*ELEMENT, TYPE=S3, ELSET=Left\n1,1,2,3\n"
+                           "*ELEMENT, TYPE=S3, ELSET=Right\n2,1,3,4\n"
+                           "*NSET, NSET=Left\n1,2,3\n*NSET, NSET=Right\n1,3,4\n";
+    const auto imported = InpModelHandler().readComponents(path);
+    REQUIRE(imported);
     REQUIRE(imported->size() == 1);
-    REQUIRE(imported->front());
-    REQUIRE(imported->front()->mesh);
-    const auto& mesh = *imported->front()->mesh;
-    CHECK(mesh.vertex_count_ == 22);
-    CHECK(mesh.face_vertices_offset_ == std::vector<Index> { 0, 3, 6 });
-    CHECK(mesh.face_vertices_ == std::vector<Index> { 0, 1, 2, 11, 12, 13 });
-    CHECK(mesh.solid_types_ == std::vector<unsigned char> { VTK::HEXAHEDRON, VTK::HEXAHEDRON });
-    CHECK(mesh.solid_vertices_offset_ == std::vector<Index> { 0, 8, 16 });
-    CHECK(mesh.solid_vertices_ == std::vector<Index> { 3, 4, 5, 6, 7, 8, 9, 10, 14, 15, 16, 17, 18, 19, 20, 21 });
+    CHECK(imported->front()->mesh->face_vertices_ == std::vector<Index> { 0, 1, 2, 0, 2, 3 });
+}
+
+TEST_CASE("InpModelHandler reads component sets through INCLUDE and rejects cross-component connectivity")
+{
+    const auto dir = core::TempFile::instance().path().parent_path();
+    const auto mesh_path = dir / "parts.inp";
+    const auto path = dir / "assembly.inp";
+    std::ofstream(path) << "*INCLUDE, INPUT=parts.inp\n"
+                           "*ELSET, ELSET=All\nZG_COMPONENT_1, ZG_COMPONENT_2\n";
+    const bool cross_component = GENERATE(false, true);
+
+    std::ofstream(mesh_path) << "*NODE\n10,0,0,0\n11,1,0,0\n20,2,0,0\n21,3,0,0\n"
+                                "*ELEMENT, TYPE=T3D2, ELSET=ZG_COMPONENT_1\n1,10,11\n"
+                                "*ELEMENT, TYPE=T3D2, ELSET=ZG_COMPONENT_2\n2,"
+                             << (cross_component ? 11 : 20)
+                             << ",21\n** ZG_COMPONENT_1: Left\n*NSET, NSET=ZG_COMPONENT_1\n10,11\n"
+                                "** ZG_COMPONENT_2: Right\n*NSET, NSET=ZG_COMPONENT_2\n20,21\n";
+    const auto imported = InpModelHandler().readComponents(path);
+    if (cross_component) {
+        CHECK_FALSE(imported);
+        return;
+    }
+    REQUIRE(imported);
+    REQUIRE(imported->size() == 2);
+    CHECK(imported->at(0)->name == "Left");
+    CHECK(imported->at(1)->name == "Right");
+    CHECK(imported->at(1)->mesh->edge_vertices_ == std::vector<Index> { 0, 1 });
+}
+
+TEST_CASE("InpModelHandler rejects empty mesh exports before opening the destination")
+{
+    ModelLayer layer;
+    ComponentDatas components;
+    components.push_back(std::make_unique<ComponentData>());
+    const auto model_id = layer.addModel("empty", std::move(components));
+    auto path = core::TempFile::instance().path();
+    path.replace_extension(".inp");
+    std::ofstream(path) << "original";
+    REQUIRE_THROWS(InpModelHandler().writeComponents(layer, layer.modelById(model_id)->componentIds(), path));
+    std::ifstream input(path);
+    std::string line;
+    REQUIRE(std::getline(input, line));
+    CHECK(line == "original");
 }
 
 TEST_CASE("InpModelHandler plugin Read test.inp ")
