@@ -47,6 +47,16 @@ struct MeshDataSnapshot {
     /** @brief 本次生成快照时是否重建可见网格输出；缓存重放不依据此标记。 */
     bool mesh_outputs_rebuilt { false };
     bool visible { true };
+    // 隐藏列表按各维度的原始单元 ID 排序。
+    std::vector<vtkIdType> hidden_edge_ids;
+    std::vector<vtkIdType> hidden_face_ids;
+    std::vector<vtkIdType> hidden_solid_ids;
+
+    /** @brief 检查是否存在局部隐藏的网格单元。 */
+    bool hasHiddenCells() const
+    {
+        return !hidden_edge_ids.empty() || !hidden_face_ids.empty() || !hidden_solid_ids.empty();
+    }
     /** @brief 全场景元素隔离时，只绘制并拾取保留单元。 */
     bool elements_isolated { false }; // TODO：绘制和拾取改为依据最终显隐后，与管线中的隔离标记一并移除。
     MeshClipPlane clip;
@@ -71,26 +81,30 @@ public:
     MeshPipelineData();
     ~MeshPipelineData();
 
-    /** @brief 捕获自持的原始网格并重置旧面隐藏，保留整体开关与裁剪参数。 */
+    /** @brief 捕获自持的原始网格并重置旧单元隐藏，保留整体开关与裁剪参数。 */
     void loadModelData(const MeshDataVtk& data);
     /** @brief 更新整体网格开关，不改变隐藏集合。 */
     void setVisibility(bool visible);
+    /** @brief 批量显示或隐藏匹配的原始单元；type=-1 匹配整个维度，返回显隐是否变化。 */
+    bool setCellTypeVisibility(int dimension, int type, bool visible);
+    /** @brief 清空边、面、体的局部隐藏记录。 */
+    void showAllCells();
+    /** @brief 从原始单元隐藏 ID 统计各类型的隐藏数量。 */
+    std::map<int, Index> hiddenCellTypeCounts(int dimension) const;
     /** @brief 查询数据侧整体网格开关。 */
     bool isVisibilityEnabled() const { return visible_; }
-    /** @brief 查询数据侧整体网格开关，供单线程调用者使用。 */
-    bool isVisible() const { return visible_; }
-    /** @brief 隐藏有效的原始面 ID，累积并去重。 */
-    void hideFaces(const std::vector<vtkIdType>& face_ids);
-    /** @brief 恢复指定原始面；整体关闭时仅显示指定面。 */
-    void showFaces(const std::vector<vtkIdType>& face_ids);
+    /** @brief 隐藏有效的原始面 ID，返回显隐是否变化。 */
+    bool hideFaces(const std::vector<vtkIdType>& face_ids);
+    /** @brief 恢复指定原始面；整体关闭时仅显示指定面，返回显隐是否变化。 */
+    bool showFaces(const std::vector<vtkIdType>& face_ids);
     /** @brief 仅保留指定原始面，不改变同组件其他渲染对象的样式。 */
     void isolateFaces(const std::vector<vtkIdType>& face_ids);
-    /** @brief 恢复全部人工隐藏面并结束面隔离。 */
+    /** @brief 恢复全部隐藏面并结束面隔离。 */
     void showAllFaces();
     /** @brief 隐藏有效的原始体 ID，累积并去重；与面隐藏状态相互独立。
      *  “有效”指 0 <= id < solid_data_ 单元数；因该网格位置下标与原始体 ID 恒等，
-     *  越界 id 被静默忽略。调用方必须传原始体 ID，不能传渲染后下标。 */
-    void hideSolids(const std::vector<vtkIdType>& solid_ids);
+     *  越界 id 被静默忽略，返回隐藏集合是否变化。 */
+    bool hideSolids(const std::vector<vtkIdType>& solid_ids);
     /** @brief 仅保留指定原始体，隐藏其余所有体；与面隔离相互独立。
      *  隐藏集为“全部单元下标 − 传入 id”；传入 id 全部越界时结果为隐藏全部体。 */
     void isolateSolids(const std::vector<vtkIdType>& solid_ids);
@@ -120,6 +134,10 @@ private:
     void rebuildOutputs();
     /** @brief 按共用优先级读取首先命中的原始数组及实体域。 */
     ScalarAttribute scalarValues(const std::string& attribute) const;
+    /** @brief 按有序原始 ID 增减隐藏单元，返回集合是否变化。 */
+    bool updateHiddenIds(std::vector<vtkIdType>& hidden, const std::vector<vtkIdType>& ids, bool visible);
+    /** @brief 替换隐藏集合并统一失效网格输出；体变化时也失效未裁剪的体缓存。 */
+    bool setHiddenIds(std::vector<vtkIdType>& hidden, std::vector<vtkIdType> ids);
 
     std::thread::id owner_thread_;
     std::shared_ptr<const MeshData> source_;
@@ -128,6 +146,7 @@ private:
     vtkSmartPointer<vtkPolyData> edge_data_;
     vtkSmartPointer<vtkUnstructuredGrid> solid_data_;
     std::shared_ptr<MeshDataSnapshot> prepared_;
+    std::vector<vtkIdType> hidden_edge_ids_;
     std::vector<vtkIdType> hidden_face_ids_;
     std::vector<vtkIdType> hidden_solid_ids_; //> 原始体 ID；因 solid_data_ 恒等，等同单元下标
     /** @brief 未裁剪的可见体缓存。体隐藏变化或网格重载时清空。 */

@@ -14,6 +14,7 @@
 #include "SurfacePrecision.h"
 #include <QQuickVTKItem.h>
 #include <QVTKRenderWindowAdapter.h>
+#include <QVariantList>
 #include <unordered_map>
 
 #include <QtQml/QQmlApplicationEngine>
@@ -138,8 +139,10 @@ public:
      */
     Q_INVOKABLE void setVisibility(Index model_id, bool visibility);
     Q_INVOKABLE void setComponentVisibility(Index component_id, bool visibility);
-    /** @brief 设置网格显隐；显示时恢复人工隐藏面和面隔离、人工隐藏体和体隔离，保留几何及裁剪。 */
+    /** @brief 设置整网格显隐；显示时清除局部隐藏与隔离，保留几何及裁剪。 */
     Q_INVOKABLE void setMeshVisibility(Index component_id, bool visibility);
+    /** @brief 批量显隐指定类型或整个维度的原始单元，与逐面命令共用隐藏记录。 */
+    Q_INVOKABLE void setMeshCellVisibility(Index component_id, int dimension, int cell_type, bool visible);
     Q_INVOKABLE void setGeometryVisibility(Index component_id, bool visibility);
 
     Q_INVOKABLE void setGeometryStyle(int style);
@@ -270,8 +273,10 @@ signals:
     void rightClicked();
     /** @brief 原始属性数据变化，携带组件身份供界面仅刷新对应的元信息和分布。 */
     void scalarRangeChanged(Index component_id);
-    /** @brief 在 GUI 决定显隐后同步通知对象树，渲染线程只安装结果。 */
+    /** @brief 回传网格和几何的整体开关。 */
     void componentVisibilityChanged(Index component_id, bool mesh_visible, bool geometry_visible);
+    /** @brief 回传各维度的隐藏单元计数供对象树派生眼睛状态。 */
+    void meshCellVisibilityChanged(Index component_id, const QVariantList& hidden_counts);
 
 protected:
     void itemChange(ItemChange change, const ItemChangeData& value) override;
@@ -324,6 +329,8 @@ private:
     void publishSelection();
     //! @brief 只应用网格/几何显隐，不触发回传；由组件级操作合并后统一通知。
     void applyMeshVisibility(Index component_id, bool visibility);
+    /** @brief 发布网格显隐结果；重建输出时清除旧选区。 */
+    void publishMeshVisibilityUpdate(Index component_id);
     void applyGeometryVisibility(Index component_id, bool visibility);
 protected:
     /** @brief 一组原始单元 ID 及其对应的源网格代次。 */

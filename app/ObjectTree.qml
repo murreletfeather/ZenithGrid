@@ -31,6 +31,9 @@ Pane {
             else if (nodeType === objectTree._nodeTypeGeometry)
                 viewport.setGeometryVisibility(objectId, visible)
         }
+        onMeshCellVisibilityRequested: (componentId, dimension, cellType, visible) => {
+            App.registry.renderWindow.setMeshCellVisibility(componentId, dimension, cellType, visible)
+        }
     }
 
     // 选择 Model 时默认关联其第一个 Component，二者共同组成当前操作目标。
@@ -219,7 +222,6 @@ Pane {
         }
     }
 
-    // 沿用基线入口，只有右键点中当前唯一选中的行时才提供单行命令。
     function openContextMenu(index) {
         const target = treeView.selectionModel.isSelected(index) ? selectedTarget() : null
         if (!target) {
@@ -277,10 +279,13 @@ Pane {
         }
 
         function onModelChanged(modelId) {
+            for (const component of QModelManager.query.getComponentsSummary(modelId))
+                treeModel.invalidateMeshCellTypeCounts(component.component_id)
             treeModel.requestRefresh()
         }
 
         function onComponentRemoved(componentId) {
+            treeModel.invalidateMeshCellTypeCounts(componentId)
             // 活动对象失效时清理；行选择由树结构更新负责。
             if (App.selection.activeComponentId === componentId)
                 objectTree.clearActiveTarget()
@@ -288,6 +293,7 @@ Pane {
         }
 
         function onComponentChanged(componentId) {
+            treeModel.invalidateMeshCellTypeCounts(componentId)
             treeModel.requestRefresh()
         }
     }
@@ -491,6 +497,7 @@ Pane {
 
                 Image {
                     id: eyeIcon
+                    objectName: "objectTreeVisibilityEye"
                     visible: viewDelegate.model.canToggleVisibility
                     Layout.preferredWidth: 16
                     Layout.preferredHeight: 16
@@ -526,15 +533,18 @@ Pane {
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                 hoverEnabled: true
 
-                readonly property bool _overEye:
-                    treeMouseArea.containsMouse
-                    && viewDelegate.model.canToggleVisibility
-                    && mouseX > treeMouseArea.width - 22
+                // 用图标的实际矩形统一判断悬停和点击。
+                function isOverEye(x, y) {
+                    const origin = mapFromItem(eyeIcon.parent, eyeIcon.x, eyeIcon.y)
+                    return eyeIcon.visible && x >= origin.x && x < origin.x + eyeIcon.width
+                        && y >= origin.y && y < origin.y + eyeIcon.height
+                }
 
+                readonly property bool _overEye: containsMouse && isOverEye(mouseX, mouseY)
                 cursorShape: treeMouseArea._overEye ? Qt.PointingHandCursor : Qt.ArrowCursor
 
                 onClicked: (mouse) => {
-                    if (treeMouseArea._overEye) {
+                    if (treeMouseArea.isOverEye(mouse.x, mouse.y)) {
                         if (mouse.button === Qt.RightButton)
                             return
                         let idx = treeModel.findIndexByNodeId(viewDelegate.model.nodeId, viewDelegate.depth)

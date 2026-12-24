@@ -1,5 +1,5 @@
 /** @file TestTreeModel.cpp
- * @brief 瀵硅薄鏍戝閲忚淇″彿涓庡睍寮€鐘舵€佽韩浠藉洖褰掓祴璇?
+ * @brief 对象树增量行信号、类型身份与展开状态回归测试。
  */
 #include "ComponentData.h"
 #include "ComponentOperator.h"
@@ -15,8 +15,11 @@
 
 #include <QCoreApplication>
 #include <QPersistentModelIndex>
+#include <array>
 #include <catch2/catch_test_macros.hpp>
+#include <initializer_list>
 #include <memory>
+#include <vtkCellType.h>
 
 namespace {
 QCoreApplication& application()
@@ -28,15 +31,24 @@ QCoreApplication& application()
     return app;
 }
 
+//! @brief 用有效三角面和四面体构造指定规模的对象树测试网格。
 std::unique_ptr<MeshData> makeCountMesh(int face_count, int solid_count)
 {
     auto mesh = std::make_unique<MeshData>();
-    mesh->vertex_positions_ = { { 0.0, 0.0, 0.0 }, { 1.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0 } };
-    mesh->vertex_count_ = 3;
-    if (face_count > 0)
-        mesh->face_vertices_offset_.assign(static_cast<size_t>(face_count + 1), 0);
-    if (solid_count > 0)
-        mesh->solid_types_.assign(static_cast<size_t>(solid_count), 0);
+    mesh->init();
+    mesh->vertex_positions_ = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+    mesh->vertex_count_ = 4;
+
+    for (int face = 0; face < face_count; ++face) {
+        mesh->face_vertices_.insert(mesh->face_vertices_.end(), { 0, 1, 2 });
+        mesh->face_vertices_offset_.push_back(static_cast<Index>(mesh->face_vertices_.size()));
+    }
+    for (int solid = 0; solid < solid_count; ++solid) {
+        mesh->solid_types_.push_back(VTK_TETRA);
+        mesh->solid_vertices_.insert(mesh->solid_vertices_.end(), { 0, 1, 2, 3 });
+        mesh->solid_vertices_offset_.push_back(static_cast<Index>(mesh->solid_vertices_.size()));
+        mesh->solid_faces_offset_.push_back(0);
+    }
     return mesh;
 }
 
@@ -48,6 +60,35 @@ bool childVisible(const TreeModel& tree, const QModelIndex& parent, TreeNode::No
             return tree.data(child, TreeModel::IsVisibleRole).toBool();
     }
     return false;
+}
+
+//! @brief 构造带真实线性面连接表的网格，可选独立线用于父级三态回归。
+std::unique_ptr<MeshData> makeTypedFaceMesh(std::initializer_list<int> point_counts, bool independent_edge = false)
+{
+    auto mesh = std::make_unique<MeshData>();
+    mesh->vertex_positions_ = { { 0, 0, 0 }, { 1, 0, 0 }, { 1, 1, 0 }, { 0, 1, 0 }, { -1, 0, 0 } };
+    mesh->vertex_count_ = 5;
+    mesh->face_vertices_offset_ = { 0 };
+    for (int count : point_counts) {
+        for (int id = 0; id < count; ++id)
+            mesh->face_vertices_.push_back(id);
+        mesh->face_vertices_offset_.push_back(static_cast<Index>(mesh->face_vertices_.size()));
+    }
+    if (independent_edge)
+        mesh->edge_vertices_ = { 0, 1 };
+    return mesh;
+}
+
+//! @brief 在同一维度组内按真实类型身份查找叶节点，避免依赖临时节点 ID 和行号。
+QModelIndex findCellTypeIndex(const TreeModel& tree, const QModelIndex& group, int cell_type)
+{
+    for (int row = 0; row < tree.rowCount(group); ++row) {
+        const auto index = tree.index(row, 0, group);
+        const auto* node = static_cast<const TreeNode*>(index.internalPointer());
+        if (node->nodeType == TreeNode::NodeType::CellType && node->cellType == cell_type)
+            return index;
+    }
+    return { };
 }
 }
 
@@ -394,11 +435,12 @@ TEST_CASE("TreeModel applies reported visibility to components waiting to enter 
     REQUIRE(model_operator);
     auto created = std::make_unique<ComponentData>();
     created->geometry = std::make_unique<GeometryData>();
+    created->mesh = makeTypedFaceMesh({ 3, 4 });
     const Index component_id = model_operator->addGeometryComponent(std::move(created));
     tree.requestRefresh();
     CHECK_FALSE(tree.findIndexByNodeId(component_id, 1).isValid());
 
-    // 鍚堝苟鍒锋柊鍓嶆敹鍒?鍏ㄩ儴闅愯棌"鐨勫洖浼狅細缁勪欢灏氭湭鍏ユ爲锛岀粨鏋滃繀椤讳繚鐣欍€?
+    // 节点入树前回传整体隐藏，构造网格和几何节点时应用此前的结果。
     tree.syncComponentVisibility(component_id, false, false);
     REQUIRE(waitForCondition([&] {
         const auto idx = tree.findIndexByNodeId(component_id, 1);
@@ -408,8 +450,13 @@ TEST_CASE("TreeModel applies reported visibility to components waiting to enter 
     const QModelIndex component_index = tree.findIndexByNodeId(component_id, 1);
     REQUIRE(component_index.isValid());
     CHECK_FALSE(tree.data(component_index, TreeModel::IsVisibleRole).toBool());
-    REQUIRE(tree.rowCount(component_index) == 1);
-    CHECK_FALSE(tree.data(tree.index(0, 0, component_index), TreeModel::IsVisibleRole).toBool());
+    REQUIRE(tree.rowCount(component_index) == 2);
+    const auto mesh_index = tree.index(0, 0, component_index);
+    const auto faces = tree.index(0, 0, mesh_index);
+    CHECK_FALSE(tree.data(mesh_index, TreeModel::IsVisibleRole).toBool());
+    CHECK_FALSE(tree.data(findCellTypeIndex(tree, faces, 5), TreeModel::IsVisibleRole).toBool());
+    CHECK_FALSE(tree.data(findCellTypeIndex(tree, faces, 9), TreeModel::IsVisibleRole).toBool());
+    CHECK_FALSE(tree.data(tree.index(1, 0, component_index), TreeModel::IsVisibleRole).toBool());
 }
 
 TEST_CASE("TreeModel requests visibility without mutating the display copy", "[TreeModel]")
@@ -519,6 +566,9 @@ TEST_CASE("TreeModel keeps count child order and numbers", "[TreeModel]")
     ComponentDatas components;
     auto mesh_component = std::make_unique<ComponentData>();
     mesh_component->mesh = makeCountMesh(1, 1);
+    // 面表中的空记录归入 2D 的“其他”，与三角形分别计数和控制。
+    auto& offsets = mesh_component->mesh->face_vertices_offset_;
+    offsets.push_back(offsets.back());
     components.push_back(std::move(mesh_component));
     auto geometry_component = std::make_unique<ComponentData>();
     geometry_component->geometry = std::make_unique<GeometryData>();
@@ -548,11 +598,18 @@ TEST_CASE("TreeModel keeps count child order and numbers", "[TreeModel]")
 
     QModelIndex mesh_index = child_of_type(mesh_component_index, TreeNode::NodeType::Mesh);
     REQUIRE(mesh_index.isValid());
-    CHECK(tree.data(mesh_index, TreeModel::NumberRole).toString() == "2");
+    CHECK(tree.data(mesh_index, TreeModel::NumberRole).toString() == "3");
     REQUIRE(tree.rowCount(mesh_index) == 2);
-    CHECK(tree.data(tree.index(0, 0, mesh_index), TreeModel::NodeTypeRole).toInt()
-        == static_cast<int>(TreeNode::NodeType::D2));
-    CHECK(tree.data(tree.index(0, 0, mesh_index), TreeModel::NumberRole).toString() == "1");
+    const auto faces = tree.index(0, 0, mesh_index);
+    CHECK(tree.data(faces, TreeModel::NodeTypeRole).toInt() == static_cast<int>(TreeNode::NodeType::D2));
+    CHECK(tree.data(faces, TreeModel::NumberRole).toString() == "2");
+    REQUIRE(tree.rowCount(faces) == 2);
+    const auto other = findCellTypeIndex(tree, faces, VTK_EMPTY_CELL);
+    REQUIRE(other.isValid());
+    CHECK(tree.data(other, TreeModel::NameRole).toString() == QStringLiteral("其他"));
+    CHECK(tree.data(other, TreeModel::NumberRole).toInt() == 1);
+    CHECK(tree.data(other, TreeModel::CanToggleVisibilityRole).toBool());
+    CHECK(tree.data(faces, TreeModel::CanToggleVisibilityRole).toBool());
     CHECK(tree.data(tree.index(1, 0, mesh_index), TreeModel::NodeTypeRole).toInt()
         == static_cast<int>(TreeNode::NodeType::D3));
     CHECK(tree.data(tree.index(1, 0, mesh_index), TreeModel::NumberRole).toString() == "1");
@@ -582,6 +639,7 @@ TEST_CASE("TreeModel keeps count child order and numbers", "[TreeModel]")
     REQUIRE(component_operator);
     component_operator->replaceMesh(makeCountMesh(1, 0));
     model.flushNotifications();
+    tree.invalidateMeshCellTypeCounts(mesh_component_id);
     tree.refresh();
 
     mesh_index = child_of_type(mesh_component_index, TreeNode::NodeType::Mesh);
@@ -594,6 +652,7 @@ TEST_CASE("TreeModel keeps count child order and numbers", "[TreeModel]")
 
     component_operator->replaceMesh(makeCountMesh(0, 0));
     model.flushNotifications();
+    tree.invalidateMeshCellTypeCounts(mesh_component_id);
     tree.refresh();
 
     mesh_index = child_of_type(mesh_component_index, TreeNode::NodeType::Mesh);
@@ -830,4 +889,123 @@ TEST_CASE("TreeModel batches structural refresh requests", "[TreeModel]")
     CHECK(tree.rowCount() == 1);
     REQUIRE(waitForCondition([&] { return tree.rowCount() == 0; }));
     CHECK(resets == 0);
+}
+
+TEST_CASE("TreeModel reconciles cell types without replacing retained nodes", "[TreeModel][mesh-types]")
+{
+    application();
+    ModelLayer model;
+    session::SessionQuery query(model);
+    QModelQuery model_query(&query);
+    auto component = std::make_unique<ComponentData>();
+    component->mesh = makeTypedFaceMesh({ 3, 4 });
+    ComponentDatas components;
+    components.push_back(std::move(component));
+    const Index model_id = model.addModel("typed faces", std::move(components));
+    const Index component_id = model.modelById(model_id)->componentIds().front();
+    TreeModel tree;
+    tree.setModelQuery(&model_query);
+    const auto component_index = tree.findIndexByNodeId(component_id, 1);
+    const auto mesh_index = tree.index(0, 0, component_index);
+    const auto faces = tree.index(0, 0, mesh_index);
+    REQUIRE(tree.rowCount(faces) == 2);
+    const QPersistentModelIndex triangle(findCellTypeIndex(tree, faces, 5));
+    const QPersistentModelIndex quad(findCellTypeIndex(tree, faces, 9));
+    REQUIRE(triangle.isValid());
+    REQUIRE(quad.isValid());
+    const auto* triangle_node = triangle.internalPointer();
+    const auto* quad_node = quad.internalPointer();
+    int resets = 0, inserted = 0, removed = 0;
+    QObject::connect(&tree, &QAbstractItemModel::modelReset, &tree, [&] { ++resets; });
+    QObject::connect(&tree, &QAbstractItemModel::rowsInserted, &tree,
+        [&](const QModelIndex& parent, int first, int last) {
+            if (parent == faces)
+                inserted += last - first + 1;
+        });
+    QObject::connect(&tree, &QAbstractItemModel::rowsRemoved, &tree,
+        [&](const QModelIndex& parent, int first, int last) {
+            if (parent == faces)
+                removed += last - first + 1;
+        });
+    auto component_operator = model.getComponentOperator(component_id);
+    REQUIRE(component_operator);
+    const auto replace_and_request = [&](std::initializer_list<int> point_counts) {
+        component_operator->replaceMesh(makeTypedFaceMesh(point_counts));
+        model.flushNotifications();
+        tree.invalidateMeshCellTypeCounts(component_id);
+        tree.requestRefresh();
+    };
+
+    // 数量变化只更新原叶节点，不影响其索引、身份或兄弟节点。
+    replace_and_request({ 3, 3, 4 });
+    CHECK(tree.data(triangle, TreeModel::NumberRole).toInt() == 1);
+    REQUIRE(waitForCondition([&] { return tree.data(triangle, TreeModel::NumberRole).toInt() == 2; }));
+    CHECK(triangle.internalPointer() == triangle_node);
+    CHECK(quad.internalPointer() == quad_node);
+    CHECK(inserted == 0);
+    CHECK(removed == 0);
+
+    // 总面数不变而四边形被多边形替换，必须按类型身份对账，不能复用同一 NodeType 的叶。
+    replace_and_request({ 3, 5, 5 });
+    REQUIRE(waitForCondition([&] {
+        return !quad.isValid() && findCellTypeIndex(tree, faces, 7).isValid();
+    }));
+    CHECK(triangle.isValid());
+    CHECK(triangle.internalPointer() == triangle_node);
+    CHECK(tree.data(mesh_index, TreeModel::NumberRole).toInt() == 3);
+    const QPersistentModelIndex polygon(findCellTypeIndex(tree, faces, 7));
+    const auto* polygon_node = polygon.internalPointer();
+    CHECK(tree.data(polygon, TreeModel::NumberRole).toInt() == 2);
+    CHECK(inserted == 1);
+    CHECK(removed == 1);
+
+    // 只移除消失的类型，保留多边形节点及其随行移动的持久索引。
+    replace_and_request({ 5, 5 });
+    REQUIRE(waitForCondition([&] { return !triangle.isValid() && tree.rowCount(faces) == 1; }));
+    CHECK(polygon.isValid());
+    CHECK(polygon.internalPointer() == polygon_node);
+    CHECK(polygon.row() == 0);
+    CHECK(tree.data(mesh_index, TreeModel::NumberRole).toInt() == 2);
+    CHECK(inserted == 1);
+    CHECK(removed == 2);
+    CHECK(resets == 0);
+}
+
+TEST_CASE("TreeModel offers cell commands for a hidden mesh without type visibility state", "[TreeModel][mesh-types]")
+{
+    application();
+    ModelLayer model;
+    session::SessionQuery query(model);
+    QModelQuery model_query(&query);
+    auto component = std::make_unique<ComponentData>();
+    component->mesh = makeTypedFaceMesh({ 3, 4 }, true);
+    ComponentDatas components;
+    components.push_back(std::move(component));
+    const Index model_id = model.addModel("cell commands", std::move(components));
+    const Index component_id = model.modelById(model_id)->componentIds().front();
+    TreeModel tree;
+    tree.setModelQuery(&model_query);
+    tree.syncComponentVisibility(component_id, false, false);
+
+    const auto mesh = tree.index(0, 0, tree.findIndexByNodeId(component_id, 1));
+    const auto lines = tree.index(0, 0, mesh);
+    const auto faces = tree.index(1, 0, mesh);
+    const auto triangle = findCellTypeIndex(tree, faces, VTK_TRIANGLE);
+    REQUIRE(triangle.isValid());
+    CHECK(tree.data(mesh, TreeModel::VisibilityStateRole).toInt() == Qt::Unchecked);
+
+    std::vector<std::array<int, 3>> requests;
+    QObject::connect(&tree, &TreeModel::meshCellVisibilityRequested, &tree,
+        [&](int id, int dimension, int type, bool visible) {
+            CHECK(id == component_id);
+            requests.push_back({ dimension, type, visible });
+        });
+
+    // 命令仍可操作隐藏网格中的原始类型，树只等待整体开关回传。
+    CHECK(tree.data(triangle, TreeModel::CanToggleVisibilityRole).toBool());
+    REQUIRE(tree.requestVisibility(lines, false));
+    REQUIRE(tree.requestVisibility(triangle, true));
+    CHECK(requests == std::vector<std::array<int, 3>> { { 1, -1, 0 }, { 2, VTK_TRIANGLE, 1 } });
+    CHECK(tree.data(mesh, TreeModel::VisibilityStateRole).toInt() == Qt::Unchecked);
+    CHECK(tree.data(triangle, TreeModel::NumberRole).toInt() == 1);
 }

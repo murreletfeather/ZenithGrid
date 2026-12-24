@@ -169,13 +169,19 @@ TEST_CASE("MeshPipelineData solid visibility preserves snapshots and reuses unch
         CHECK(original_solid_ids[i] == static_cast<vtkIdType>(i));
     REQUIRE(visibleSolidIds(original->solid_surface) == std::vector<vtkIdType>({ 0, 1 }));
 
-    data.hideSolids({ 0, 0, -1, 2 });
+    CHECK(data.hideSolids({ 0, 0, -1, 2 }));
     const auto hidden = data.createSnapshot();
+    CHECK(hidden->hidden_solid_ids == std::vector<vtkIdType> { 0 });
+    // 手动隐藏后再隐藏相同类型，须沿用原始体 ID 与可见体缓存。
+    CHECK_FALSE(data.setCellTypeVisibility(3, original->original_solids->GetCellType(0), false));
+    const auto repeated = data.createSnapshot();
+    CHECK_FALSE(repeated->mesh_outputs_rebuilt);
+    CHECK(repeated->clipped_solids == hidden->clipped_solids);
     CHECK(visibleSolidIds(hidden->solid_surface) == std::vector<vtkIdType>({ 1 }));
     CHECK(faceIdValues(hidden->visible_faces) == faceIdValues(original->visible_faces));
-    CHECK(hidden->solid_internal_edges == original->solid_internal_edges);
+    CHECK(hidden->solid_internal_edges->GetNumberOfCells() < original->solid_internal_edges->GetNumberOfCells());
     auto* hidden_edges = hidden->solid_internal_edges.GetPointer();
-    data.hideSolids({ 0, -1, 2 });
+    CHECK_FALSE(data.hideSolids({ 0, -1, 2 }));
     CHECK(data.createSnapshot()->solid_internal_edges == hidden_edges);
 
     MeshClipPlane plane;
@@ -191,13 +197,14 @@ TEST_CASE("MeshPipelineData solid visibility preserves snapshots and reuses unch
     data.isolateSolids({ 1 });
     CHECK(data.createSnapshot()->solid_internal_edges == hidden_edges);
 
-    data.showAllSolids();
+    // 对象树显示体单元时，用同一组原始 ID 恢复手动隐藏的体。
+    REQUIRE(data.setCellTypeVisibility(3, -1, true));
     CHECK(visibleSolidIds(data.createSnapshot()->solid_surface) == std::vector<vtkIdType>({ 0, 1 }));
     CHECK(faceIdValues(data.createSnapshot()->visible_faces).size() + 1 == faceIdValues(original->visible_faces).size());
     data.isolateSolids({ 0 });
     data.hideSolids({ 0 });
     CHECK(data.createSnapshot()->solid_surface->GetNumberOfCells() == 0);
-    CHECK(data.createSnapshot()->solid_internal_edges == original->solid_internal_edges);
+    CHECK(data.createSnapshot()->solid_internal_edges->GetNumberOfCells() == 0);
 
     data.showAllSolids();
     CHECK(visibleSolidIds(data.createSnapshot()->solid_surface) == std::vector<vtkIdType>({ 0, 1 }));

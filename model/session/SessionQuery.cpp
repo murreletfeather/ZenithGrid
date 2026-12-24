@@ -17,6 +17,7 @@
 #include <map>
 #include <numeric>
 #include <utility>
+#include <vtkCellType.h>
 
 namespace session {
 namespace {
@@ -279,6 +280,31 @@ MeshSummary SessionQuery::meshSummary(Index component_id) const
     summary.face_count = md.face_vertices_offset_.empty() ? 0 : static_cast<Index>(md.face_vertices_offset_.size() - 1);
     summary.solid_count = static_cast<Index>(md.solid_types_.size());
     return summary;
+}
+
+MeshCellTypeCounts SessionQuery::meshCellTypeCounts(Index component_id) const
+{
+    MeshCellTypeCounts counts;
+    const ComponentData* comp = model_.findComponent(component_id);
+    if (!comp || !comp->mesh)
+        return counts;
+
+    const MeshData& md = *comp->mesh;
+    // 面表中的每条记录都计入 2D，不足三个点的记录在树中显示为“其他”。
+    const auto& offsets = md.face_vertices_offset_;
+    for (std::size_t id = 1; id < offsets.size(); ++id) {
+        const auto corners = offsets[id] - offsets[id - 1];
+        if (corners == 3)
+            ++counts.face_type_counts[VTK_TRIANGLE];
+        else if (corners == 4)
+            ++counts.face_type_counts[VTK_QUAD];
+        else
+            ++counts.face_type_counts[corners > 4 ? VTK_POLYGON : VTK_EMPTY_CELL];
+    }
+    // 体沿用存储类型，不进行质量计算中的折叠单元识别。
+    for (auto type : md.solid_types_)
+        ++counts.solid_type_counts[type];
+    return counts;
 }
 
 GeometrySummary SessionQuery::geometrySummary(Index component_id) const

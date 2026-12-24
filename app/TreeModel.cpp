@@ -11,6 +11,39 @@
 #include <vector>
 
 namespace {
+/** @brief 把原始 VTK 单元类型号转换为展示名称，未知类型仍保留独立入口。 */
+QString cellTypeName(int dimension, int type)
+{
+    if (dimension == 2 && type == 0)
+        return TreeModel::tr("其他");
+    switch (type) {
+    case 5:
+        return TreeModel::tr("三角形");
+    case 9:
+        return TreeModel::tr("四边形");
+    case 7:
+        return TreeModel::tr("多边形");
+    case 10:
+        return TreeModel::tr("四面体");
+    case 11:
+        return TreeModel::tr("体素");
+    case 12:
+        return TreeModel::tr("六面体");
+    case 13:
+        return TreeModel::tr("三棱柱");
+    case 14:
+        return TreeModel::tr("金字塔");
+    case 15:
+        return TreeModel::tr("五棱柱");
+    case 16:
+        return TreeModel::tr("六棱柱");
+    case 42:
+        return TreeModel::tr("多面体");
+    default:
+        return TreeModel::tr("单元类型 %1").arg(type);
+    }
+}
+
 TreeNode* findChildOfType(TreeNode* parent, TreeNode::NodeType type)
 {
     if (!parent)
@@ -22,12 +55,29 @@ TreeNode* findChildOfType(TreeNode* parent, TreeNode::NodeType type)
     return nullptr;
 }
 
+/** @brief 从节点类别读取网格维度，具体单元类型沿用父节点的维度。 */
+int meshDimension(const TreeNode& node)
+{
+    const auto type = node.nodeType == TreeNode::NodeType::CellType ? node.parent->nodeType : node.nodeType;
+    switch (type) {
+    case TreeNode::NodeType::D1:
+        return 1;
+    case TreeNode::NodeType::D2:
+        return 2;
+    case TreeNode::NodeType::D3:
+        return 3;
+    default:
+        return 0;
+    }
+}
+
 struct ChildTypeName {
     TreeNode::NodeType type;
     const char* name;
 };
 
 constexpr ChildTypeName kMeshChildren[] = {
+    { TreeNode::NodeType::D1, "1D（独立边）" },
     { TreeNode::NodeType::D2, "2D" },
     { TreeNode::NodeType::D3, "3D" },
 };
@@ -123,7 +173,7 @@ QVariant TreeModel::data(const QModelIndex& index, int role) const
         return node->nodeType == TreeNode::NodeType::Model
             || node->nodeType == TreeNode::NodeType::Component
             || node->nodeType == TreeNode::NodeType::Mesh
-            || node->nodeType == TreeNode::NodeType::Geometry;
+            || node->nodeType == TreeNode::NodeType::Geometry || meshDimension(*node) > 0;
 
     case ComponentIdRole: {
         TreeNode* cur = node;
@@ -196,6 +246,8 @@ void TreeModel::requestRefresh()
 int TreeModel::meshChildCount(const MeshNodeInfo& info, TreeNode::NodeType type)
 {
     switch (type) {
+    case TreeNode::NodeType::D1:
+        return info.edge_count;
     case TreeNode::NodeType::D2:
         return info.face_count;
     case TreeNode::NodeType::D3:
@@ -223,12 +275,17 @@ int TreeModel::geometryChildCount(const GeometryNodeInfo& info, TreeNode::NodeTy
     }
 }
 
-void TreeModel::fillComponentData(ComponentNodeInfo& info) const
+void TreeModel::fillComponentData(ComponentNodeInfo& info)
 {
     if (info.has_mesh) {
         const QVariantMap mesh = modelQuery_->getMeshSummary(info.id);
+        info.mesh.edge_count = mesh["edge_count"].toInt();
         info.mesh.face_count = mesh["face_count"].toInt();
         info.mesh.solid_count = mesh["solid_count"].toInt();
+        // 普通摘要不扫描单元；详细类型统计只在对应缓存失效后重新查询。
+        if (!mesh_cell_type_counts_.contains(info.id))
+            mesh_cell_type_counts_[info.id] = modelQuery_->getMeshCellTypeCounts(info.id);
+        info.mesh.cell_types = mesh_cell_type_counts_.at(info.id);
     }
     if (info.has_geometry) {
         const QVariantMap geometry = modelQuery_->getGeometrySummary(info.id);
@@ -239,7 +296,7 @@ void TreeModel::fillComponentData(ComponentNodeInfo& info) const
     }
 }
 
-TreeModel::ModelNodeInfo TreeModel::queryModel(Index model_id) const
+TreeModel::ModelNodeInfo TreeModel::queryModel(Index model_id)
 {
     ModelNodeInfo info;
     info.id = model_id;
@@ -262,7 +319,7 @@ TreeModel::ModelNodeInfo TreeModel::queryModel(Index model_id) const
 
 TreeNode* TreeModel::buildMeshNode(const MeshNodeInfo& info)
 {
-    auto* node = new TreeNode("Mesh", QString::number(info.face_count + info.solid_count));
+    auto* node = new TreeNode("Mesh", QString::number(info.edge_count + info.face_count + info.solid_count));
     node->nodeId = next_fake_id_--;
     node->nodeType = TreeNode::NodeType::Mesh;
 
@@ -273,6 +330,17 @@ TreeNode* TreeModel::buildMeshNode(const MeshNodeInfo& info)
         auto* child = new TreeNode(spec.name, QString::number(count), node);
         child->nodeId = next_fake_id_--;
         child->nodeType = spec.type;
+        const int dimension = meshDimension(*child);
+        if (dimension == 1)
+            continue;
+        // 尚未挂入模型的子树直接构造，整棵子树插入前统一应用已回传的过滤状态。
+        const auto& types = dimension == 2 ? info.cell_types.face_type_counts : info.cell_types.solid_type_counts;
+        for (const auto& [type, count] : types) {
+            auto* leaf = new TreeNode(cellTypeName(dimension, type), QString::number(count), child);
+            leaf->nodeId = next_fake_id_--;
+            leaf->nodeType = TreeNode::NodeType::CellType;
+            leaf->cellType = type;
+        }
     }
     return node;
 }
@@ -339,10 +407,11 @@ TreeNode* TreeModel::buildModelNode(const ModelNodeInfo& info)
     return node;
 }
 
-TreeModel::SubVisibility TreeModel::subVisibility(Index component_id) const
+const TreeModel::SubVisibility& TreeModel::subVisibility(Index component_id) const
 {
+    static const SubVisibility default_visibility;
     const auto it = sub_visibility_.find(component_id);
-    return it == sub_visibility_.end() ? SubVisibility { } : it->second;
+    return it == sub_visibility_.end() ? default_visibility : it->second;
 }
 
 bool TreeModel::syncSubNodes(TreeNode* node, bool notify)
@@ -358,7 +427,7 @@ bool TreeModel::syncSubNodes(TreeNode* node, bool notify)
             break;
         }
     }
-    const SubVisibility sub = subVisibility(component_id);
+    const auto& sub = subVisibility(component_id);
     bool changed = false;
     for (TreeNode* child : node->children) {
         bool visible = node->isVisible;
@@ -383,7 +452,7 @@ bool TreeModel::syncSubNodes(TreeNode* node, bool notify)
         node->isVisible = node->children.isEmpty() ? (sub.mesh || sub.geometry) : any_visible;
     }
 
-    // 布尔显隐可能不变而三态变化（例如只剩部分子类型可见），父行也必须刷新。
+    // 布尔显隐可能不变而三态变化，父行也必须刷新。
     if (visibilityState(node) != old_state) {
         if (notify)
             notifyNodeData(node, { IsVisibleRole, VisibilityStateRole });
@@ -396,8 +465,22 @@ int TreeModel::visibilityState(const TreeNode* node) const
 {
     if (!node)
         return Qt::Unchecked;
-    if (node->children.isEmpty())
-        return node->isVisible ? Qt::Checked : Qt::Unchecked;
+    if (node->children.isEmpty()) {
+        if (!node->isVisible)
+            return Qt::Unchecked;
+        if (const int dimension = meshDimension(*node); dimension > 0) {
+            const auto* component = node->parent;
+            while (component && component->nodeType != TreeNode::NodeType::Component)
+                component = component->parent;
+            if (component) {
+                const auto counts = subVisibility(component->nodeId).hidden_counts.value(dimension - 1).toMap();
+                const auto hidden = counts.value(QString::number(node->cellType)).toInt();
+                if (hidden > 0)
+                    return hidden >= node->number.toInt() ? Qt::Unchecked : Qt::PartiallyChecked;
+            }
+        }
+        return Qt::Checked;
+    }
 
     bool any_visible = false;
     bool all_visible = true;
@@ -427,6 +510,8 @@ void TreeModel::pruneStaleVisibility()
         else
             ++it;
     }
+    // 组件彻底离开查询后再清理，不能丢弃尚未入树的完整管线回传。
+    std::erase_if(mesh_cell_type_counts_, [this](const auto& entry) { return !modelQuery_->hasComponent(entry.first); });
 }
 
 void TreeModel::rebuildComponentLookup()
@@ -607,6 +692,7 @@ void TreeModel::syncModelNode(TreeNode* node, const ModelNodeInfo& info)
 
 void TreeModel::syncComponentNode(TreeNode* node, const ComponentNodeInfo& info)
 {
+    const int old_visibility = visibilityState(node);
     if (node->name != info.name) {
         node->name = info.name;
         notifyNodeData(node, { NameRole });
@@ -623,7 +709,12 @@ void TreeModel::syncComponentNode(TreeNode* node, const ComponentNodeInfo& info)
     mesh = findChildOfType(node, TreeNode::NodeType::Mesh);
     if (info.has_mesh) {
         if (!mesh) {
-            insertChildNode(node, 0, buildMeshNode(info.mesh));
+            auto* created = buildMeshNode(info.mesh);
+            // 新子树插入前应用已到达的管线回传，行插入通知也不得暴露默认全显状态。
+            created->parent = node;
+            created->isVisible = subVisibility(node->nodeId).mesh;
+            syncSubNodes(created, false);
+            insertChildNode(node, 0, created);
         } else {
             const int row = node->children.indexOf(mesh);
             if (row != 0)
@@ -645,7 +736,13 @@ void TreeModel::syncComponentNode(TreeNode* node, const ComponentNodeInfo& info)
         }
     }
 
-    if (syncSubNodes(node, true))
+    // 子树结构可能已改变聚合状态；同步只负责通知本次显隐赋值引起的变化。
+    const int before_sync = visibilityState(node);
+    const bool changed = syncSubNodes(node, true);
+    const int visibility = visibilityState(node);
+    if (visibility != old_visibility && visibility == before_sync)
+        notifyNodeData(node, { IsVisibleRole, VisibilityStateRole });
+    if (changed || visibility != old_visibility)
         notifyAncestors(node);
 }
 
@@ -676,6 +773,9 @@ void TreeModel::syncCountChildren(TreeNode* node, std::span<const CountChildSpec
             auto* created = new TreeNode(spec.name, QString::number(spec.count));
             created->nodeId = next_fake_id_--;
             created->nodeType = spec.type;
+            // 网格维度入树时带上已有显隐，供类型节点和父节点计算三态。
+            if (node->nodeType == TreeNode::NodeType::Mesh)
+                created->isVisible = node->isVisible;
             insertChildNode(node, target_row, created);
         } else {
             const int row = node->children.indexOf(child);
@@ -693,7 +793,7 @@ void TreeModel::syncCountChildren(TreeNode* node, std::span<const CountChildSpec
 
 void TreeModel::syncMeshNode(TreeNode* node, const MeshNodeInfo& info)
 {
-    const QString number = QString::number(info.face_count + info.solid_count);
+    const QString number = QString::number(info.edge_count + info.face_count + info.solid_count);
     if (node->number != number) {
         node->number = number;
         notifyNodeData(node, { NumberRole });
@@ -705,7 +805,45 @@ void TreeModel::syncMeshNode(TreeNode* node, const MeshNodeInfo& info)
             meshChildCount(info, kMeshChildren[i].type) };
     }
     syncCountChildren(node, specs);
+    for (const ChildTypeName& spec : kMeshChildren) {
+        if (spec.type == TreeNode::NodeType::D1)
+            continue;
+        if (auto* group = findChildOfType(node, spec.type)) {
+            const auto& types = spec.type == TreeNode::NodeType::D2 ? info.cell_types.face_type_counts : info.cell_types.solid_type_counts;
+            syncCellTypeChildren(group, types);
+        }
+    }
     syncSubNodes(node, true);
+}
+
+void TreeModel::syncCellTypeChildren(TreeNode* group, const std::map<int, Index>& type_counts)
+{
+    const int dimension = meshDimension(*group);
+    // 删除已不存在的类型，保留节点仍按类型号排列。
+    const auto existing = group->children;
+    for (auto* child : existing) {
+        if (!type_counts.contains(child->cellType))
+            removeChildNode(child);
+    }
+
+    // 按类型号逐行复用已有节点，插入新类型时由行通知维护持久索引。
+    int row = 0;
+    for (const auto& [type, count] : type_counts) {
+        const QString number = QString::number(count);
+        auto* child = row < group->children.size() ? group->children.at(row) : nullptr;
+        if (!child || child->cellType != type) {
+            auto* created = new TreeNode(cellTypeName(dimension, type), number);
+            created->nodeId = next_fake_id_--;
+            created->nodeType = TreeNode::NodeType::CellType;
+            created->cellType = type;
+            created->isVisible = group->isVisible;
+            insertChildNode(group, row, created);
+        } else if (child->number != number) {
+            child->number = number;
+            notifyNodeData(child, { NumberRole });
+        }
+        ++row;
+    }
 }
 
 void TreeModel::syncGeometryNode(TreeNode* node, const GeometryNodeInfo& info)
@@ -732,10 +870,16 @@ void TreeModel::flushPendingRefresh()
 
 bool TreeModel::requestVisibility(const QModelIndex& idx, bool visible)
 {
-    if (!idx.isValid() || !data(idx, CanToggleVisibilityRole).toBool())
+    if (!idx.isValid() || idx.model() != this)
         return false;
     const auto* target = getNode(idx);
     const int component_id = data(idx, ComponentIdRole).toInt();
+    if (const int dimension = meshDimension(*target); dimension != 0) {
+        emit meshCellVisibilityRequested(component_id, dimension, target->cellType, visible);
+        return true;
+    }
+    if (!data(idx, CanToggleVisibilityRole).toBool())
+        return false;
     const int object_id = target->nodeType == TreeNode::NodeType::Model ? target->nodeId : component_id;
     emit visibilityRequested(static_cast<int>(target->nodeType), object_id, visible);
     return true;
@@ -747,18 +891,51 @@ void TreeModel::requestAllVisibility(bool visible)
         requestVisibility(index(row, 0), visible);
 }
 
+void TreeModel::invalidateMeshCellTypeCounts(Index component_id)
+{
+    mesh_cell_type_counts_.erase(component_id);
+}
+
 void TreeModel::syncComponentVisibility(Index component_id, bool mesh_visible, bool geometry_visible)
 {
     if (component_id < 0 || (modelQuery_ && !modelQuery_->hasComponent(component_id)))
         return;
 
-    sub_visibility_[component_id] = { mesh_visible, geometry_visible };
+    auto& sub = sub_visibility_[component_id];
+    sub.mesh = mesh_visible;
+    sub.geometry = geometry_visible;
     const auto it = component_lookup_.find(component_id);
     if (it == component_lookup_.end())
         return; // 节点尚未入树：保留管线回传，结构同步创建后再应用。
 
     if (syncSubNodes(it->second, true))
         notifyAncestors(it->second);
+}
+
+void TreeModel::syncMeshCellVisibility(Index component_id, const QVariantList& hidden_counts)
+{
+    if (component_id < 0 || (modelQuery_ && !modelQuery_->hasComponent(component_id)))
+        return;
+    auto& counts = sub_visibility_[component_id].hidden_counts;
+    if (counts == hidden_counts)
+        return;
+    counts = hidden_counts;
+
+    const auto it = component_lookup_.find(component_id);
+    if (it == component_lookup_.end())
+        return;
+    auto* mesh = findChildOfType(it->second, TreeNode::NodeType::Mesh);
+    if (!mesh)
+        return;
+
+    // 叶节点和祖先的眼睛都由当前隐藏数量派生，统一通知界面刷新。
+    const auto notify = [this](auto&& self, TreeNode* node) -> void {
+        notifyNodeData(node, { IsVisibleRole, VisibilityStateRole });
+        for (auto* child : node->children)
+            self(self, child);
+    };
+    notify(notify, mesh);
+    notifyAncestors(mesh);
 }
 
 QModelIndex TreeModel::findIndexByNodeId(int nodeId, int depth) const
@@ -820,6 +997,7 @@ void TreeModel::setModelQuery(QObject* query)
     refresh_timer_->stop();
     refresh_pending_ = false;
     sub_visibility_.clear();
+    mesh_cell_type_counts_.clear();
     component_lookup_.clear();
 
     beginResetModel();

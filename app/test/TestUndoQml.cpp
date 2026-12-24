@@ -3,6 +3,7 @@
  */
 #include "ComponentData.h"
 #include "Docking.h"
+#include "ComponentOperator.h"
 #include "FeatureContext.h"
 #include "FeatureHandler.h"
 #include "FeatureRegistrar.h"
@@ -26,13 +27,13 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QKeyEvent>
+#include <QPersistentModelIndex>
 #include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQmlExtensionPlugin>
 #include <QQuickItem>
 #include <QQuickVTKItem.h>
-#include <QQuickItem>
 #include <QQuickWindow>
 #include <QScopeGuard>
 #include <QTemporaryDir>
@@ -135,7 +136,7 @@ struct QmlFixture {
     }
 };
 
-// 结构事件即时同步；这里只泵一次事件循环，让实际 QML 链路完成收尾。
+// 处理同步显隐及选择的界面收尾；异步结构变化另行等待目标状态。
 void pumpEvents()
 {
     QCoreApplication::processEvents();
@@ -167,6 +168,192 @@ QObject* findMenuItem(QObject& owner, QObject& menu, const QString& text)
     return nullptr;
 }
 
+}
+
+TEST_CASE("Actual QML batches cells from the tree eye and retains counts and expansion", "[QML][visibility][mesh-types]")
+{
+    application();
+    QmlFixture f;
+    auto& model = *f.manager->getModelManager();
+    model.setUndoRecorder(nullptr);
+    auto component = std::make_unique<ComponentData>();
+    component->geometry = std::make_unique<GeometryData>();
+    component->geometry->setRootShape(GeometryBuilder::makeBox(0, 0, 0, 1, 1, 1));
+    component->mesh = std::make_unique<MeshData>();
+    auto& mesh = *component->mesh;
+    mesh.vertex_positions_ = { { 0, 0, 0 }, { 1, 0, 0 }, { 1, 1, 0 }, { 0, 1, 0 },
+        { 0, 0, 1 }, { 1, 0, 1 }, { 1, 1, 1 }, { 0, 1, 1 } };
+    mesh.vertex_count_ = 8;
+    mesh.edge_vertices_ = { 0, 1 };
+    mesh.face_vertices_ = { 0, 1, 2, 0, 1, 2, 3 };
+    mesh.face_vertices_offset_ = { 0, 3, 7 };
+    mesh.solid_types_ = { 12 };
+    mesh.solid_vertices_ = { 0, 1, 2, 3, 4, 5, 6, 7 };
+    mesh.solid_vertices_offset_ = { 0, 8 };
+    mesh.solid_faces_offset_ = { 0, 0 };
+    ComponentDatas components;
+    components.push_back(std::move(component));
+    const auto model_id = model.addModel("mixed types", std::move(components));
+    const auto id = model.modelById(model_id)->componentIds().front();
+    auto* tree = f.tree->findChild<TreeModel*>();
+    auto* viewport = f.viewport->findChild<QRenderWindow*>();
+    REQUIRE(tree);
+    REQUIRE(viewport);
+    REQUIRE(tree->refresh());
+    // 普通摘要只提供轻量总量；类型列表必须通过详细查询获取。
+    const auto summary = f.manager->getModelQuery()->getMeshSummary(id);
+    CHECK(summary["face_count"].toInt() == 2);
+    CHECK_FALSE(summary.contains("face_types"));
+    CHECK_FALSE(summary.contains("solid_types"));
+    const auto component_index = tree->findIndexByNodeId(id, 1);
+    const auto mesh_index = tree->index(0, 0, component_index);
+    const auto edges = tree->index(0, 0, mesh_index);
+    const auto faces = tree->index(1, 0, mesh_index);
+    const auto volumes = tree->index(2, 0, mesh_index);
+    const auto triangle = tree->index(0, 0, faces);
+    REQUIRE(tree->rowCount(mesh_index) == 3);
+    CHECK(tree->rowCount(edges) == 0);
+    CHECK(tree->data(edges, TreeModel::NumberRole).toInt() == 1);
+    CHECK(tree->data(faces, TreeModel::NumberRole).toInt() == 2);
+    CHECK(tree->data(volumes, TreeModel::NumberRole).toInt() == 1);
+    CHECK(tree->data(triangle, TreeModel::NameRole).toString() == "三角形");
+    CHECK(tree->data(triangle, TreeModel::NumberRole).toInt() == 1);
+    const QPersistentModelIndex retained_triangle(triangle);
+
+    QQuickWindow host;
+    host.resize(360, 600);
+    auto* tree_page = qobject_cast<QQuickItem*>(f.tree.get());
+    REQUIRE(tree_page);
+    tree_page->setParentItem(host.contentItem());
+    tree_page->setSize(QSizeF(360, 600));
+    const auto cleanup = qScopeGuard([&] { host.hide(); tree_page->setParentItem(nullptr); });
+    host.show();
+    pumpEvents();
+    auto* view = f.tree->findChild<QObject*>("objectTreeView");
+    REQUIRE(view);
+    REQUIRE(QMetaObject::invokeMethod(view, "expandRecursively", Q_ARG(int, -1), Q_ARG(int, -1)));
+    REQUIRE(QMetaObject::invokeMethod(view, "forceLayout"));
+    const int rows = view->property("rows").toInt();
+    REQUIRE(rows > 5);
+
+    // 从原有眼睛入口批量显隐。
+    const auto request = [&](const QModelIndex& index, int dimension, int type, bool visible) {
+        CHECK(tree->data(index, TreeModel::CanToggleVisibilityRole).toBool());
+        int requests = 0;
+        const auto connection = QObject::connect(tree, &TreeModel::meshCellVisibilityRequested, tree,
+            [&](int component_id, int requested_dimension, int requested_type, bool requested_visible) {
+                CHECK(component_id == id);
+                CHECK(requested_dimension == dimension);
+                CHECK(requested_type == type);
+                CHECK(requested_visible == visible);
+                ++requests;
+            });
+        const auto disconnect = qScopeGuard([&] { QObject::disconnect(connection); });
+        QQuickItem* delegate = nullptr;
+        REQUIRE(QMetaObject::invokeMethod(view, "itemAtIndex",
+            Q_RETURN_ARG(QQuickItem*, delegate), Q_ARG(QModelIndex, index)));
+        REQUIRE(delegate);
+        auto* eye = delegate->findChild<QQuickItem*>("objectTreeVisibilityEye");
+        REQUIRE(eye);
+        REQUIRE(eye->isVisible());
+        const auto pos = host.contentItem()->mapFromItem(eye, eye->width() / 2, eye->height() / 2);
+        CAPTURE(pos.x(), pos.y(), host.width(), host.height(), eye->width());
+        if (index == triangle && !visible) {
+            // 图标右侧留白既不高亮眼睛，也不触发网格显隐。
+            const auto moveMouse = [&](const QPointF& target) {
+                QMouseEvent move(QEvent::MouseMove, target, host.mapToGlobal(target.toPoint()),
+                    Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                QCoreApplication::sendEvent(&host, &move);
+                pumpEvents();
+            };
+            moveMouse(pos);
+            CHECK(eye->opacity() == 1.0);
+            const auto outside = host.contentItem()->mapFromItem(eye, eye->width() + 1, eye->height() / 2);
+            moveMouse(outside);
+            CHECK(eye->opacity() == 0.4);
+            clickAt(host, outside, Qt::LeftButton);
+            CHECK(requests == 0);
+        }
+        clickItem(host, *eye);
+        CHECK(requests == 1);
+    };
+
+    request(triangle, 2, 5, false);
+    CHECK(tree->data(faces, TreeModel::VisibilityStateRole).toInt() == Qt::PartiallyChecked);
+    request(faces, 2, -1, true);
+    request(faces, 2, -1, false);
+    request(edges, 1, -1, false);
+    request(volumes, 3, -1, false);
+    CHECK(tree->data(mesh_index, TreeModel::VisibilityStateRole).toInt() == Qt::Unchecked);
+    CHECK(tree->data(mesh_index, TreeModel::NumberRole).toInt() == 4);
+
+    REQUIRE(tree->refresh());
+    pumpEvents();
+    REQUIRE(QMetaObject::invokeMethod(view, "forceLayout"));
+    CHECK(view->property("rows").toInt() == rows);
+    REQUIRE(retained_triangle.isValid());
+    CHECK(retained_triangle == triangle);
+    CHECK(tree->data(triangle, TreeModel::NumberRole).toInt() == 1);
+
+    viewport->setMeshVisibility(id, false);
+    CHECK(tree->data(mesh_index, TreeModel::VisibilityStateRole).toInt() == Qt::Unchecked);
+    request(triangle, 2, 5, true);
+    CHECK(tree->data(mesh_index, TreeModel::VisibilityStateRole).toInt() == Qt::PartiallyChecked);
+}
+
+//! @brief 相同查询保留整体显隐，切换查询后重建网格类型统计。
+TEST_CASE("TreeModel scopes cell-type counts to the query", "[QML][visibility][mesh-types]")
+{
+    application();
+    // 两个独立模型层使用相同组件身份，但三角形数量不同。
+    const auto add_triangles = [](ModelLayer& model, int face_count) {
+        auto component = std::make_unique<ComponentData>();
+        component->mesh = std::make_unique<MeshData>();
+        auto& mesh = *component->mesh;
+        mesh.vertex_positions_ = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 } };
+        mesh.vertex_count_ = 3;
+        mesh.face_vertices_offset_ = { 0 };
+        for (int face = 0; face < face_count; ++face) {
+            mesh.face_vertices_.insert(mesh.face_vertices_.end(), { 0, 1, 2 });
+            mesh.face_vertices_offset_.push_back(static_cast<Index>(mesh.face_vertices_.size()));
+        }
+        ComponentDatas components;
+        components.push_back(std::move(component));
+        const Index model_id = model.addModel("query fixture", std::move(components));
+        return model.modelById(model_id)->componentIds().front();
+    };
+    ModelLayer model_a;
+    ModelLayer model_b;
+    session::SessionQuery native_a(model_a);
+    session::SessionQuery native_b(model_b);
+    QModelQuery query_a(&native_a);
+    QModelQuery query_b(&native_b);
+    TreeModel tree;
+    tree.setModelQuery(&query_a);
+    const Index component_a = add_triangles(model_a, 1);
+    const Index component_b = add_triangles(model_b, 2);
+    REQUIRE(component_a == 0);
+    REQUIRE(component_b == component_a);
+    tree.syncComponentVisibility(component_a, false, false);
+    REQUIRE(tree.refresh());
+
+    // 先重复赋值同一查询，再切到相同组件身份的新查询，逐次重定位重建后的节点。
+    for (auto* query : { &query_a, &query_b }) {
+        tree.setModelQuery(query);
+        REQUIRE(tree.refresh());
+        const auto component = tree.findIndexByNodeId(component_a, 1);
+        REQUIRE(component.isValid());
+        const auto mesh = tree.index(0, 0, component);
+        REQUIRE(tree.data(mesh, TreeModel::NodeTypeRole).toInt() == static_cast<int>(TreeNode::NodeType::Mesh));
+        const auto faces = tree.index(0, 0, mesh);
+        REQUIRE(tree.data(faces, TreeModel::NodeTypeRole).toInt() == static_cast<int>(TreeNode::NodeType::D2));
+        REQUIRE(tree.rowCount(faces) == 1);
+        const auto triangle = tree.index(0, 0, faces);
+        CHECK(tree.data(triangle, TreeModel::NameRole).toString() == "三角形");
+        CHECK(tree.data(triangle, TreeModel::NumberRole).toString() == (query == &query_a ? "1" : "2"));
+        CHECK(tree.data(mesh, TreeModel::IsVisibleRole).toBool() == (query == &query_b));
+        CHECK(tree.data(triangle, TreeModel::IsVisibleRole).toBool() == (query == &query_b));
+    }
 }
 
 TEST_CASE("Actual scalar editor completes range actions without intermediate requests", "[QML][scalar-range][no-window]")
@@ -1079,18 +1266,24 @@ TEST_CASE("Actual QML synchronizes mesh and geometry visibility across tree refr
         REQUIRE(QMetaObject::invokeMethod(viewport, "componentVisibilityChanged",
             Q_ARG(Index, component_id), Q_ARG(bool, mesh_visible), Q_ARG(bool, geometry_visible)));
         for (int round = 0; round < 2; ++round) {
+            // 第二轮只验证重建后的状态，不再追加没有后续断言的刷新。
+            if (round == 1)
+                REQUIRE(tree->refresh());
             const auto index = tree->findIndexByNodeId(component_id, 1);
             REQUIRE(index.isValid());
             CHECK(tree->data(index, TreeModel::IsVisibleRole).toBool() == (mesh_visible || geometry_visible));
+            const int expected_state = mesh_visible == geometry_visible
+                ? (mesh_visible ? Qt::Checked : Qt::Unchecked)
+                : Qt::PartiallyChecked;
+            CHECK(tree->data(index, TreeModel::VisibilityStateRole).toInt() == expected_state);
             CHECK(tree->data(tree->parent(index), TreeModel::IsVisibleRole).toBool() == (mesh_visible || geometry_visible));
+            CHECK(tree->data(tree->parent(index), TreeModel::VisibilityStateRole).toInt() == expected_state);
             REQUIRE(tree->rowCount(index) == 2);
             for (int i = 0; i < tree->rowCount(index); ++i) {
                 const auto child = tree->index(i, 0, index);
                 const bool is_mesh = tree->data(child, TreeModel::NodeTypeRole).toInt() == static_cast<int>(TreeNode::NodeType::Mesh);
                 CHECK(tree->data(child, TreeModel::IsVisibleRole).toBool() == (is_mesh ? mesh_visible : geometry_visible));
             }
-            // 树重建后仍需保留各子节点状态，不能退回统一的组件开关。
-            REQUIRE(tree->refresh());
         }
     }
 }
@@ -1141,7 +1334,9 @@ TEST_CASE("Actual QML keeps reported visibility when a subtype re-enters the tre
     model.flushNotifications();
     REQUIRE(waitForCondition([&] {
         const QModelIndex idx = tree->findIndexByNodeId(component_id, 1);
-        return idx.isValid() && !tree->data(idx, TreeModel::IsVisibleRole).toBool();
+        return idx.isValid() && tree->rowCount(idx) == 1
+            && tree->data(tree->index(0, 0, idx), TreeModel::NodeTypeRole).toInt() == static_cast<int>(TreeNode::NodeType::Geometry)
+            && !tree->data(idx, TreeModel::IsVisibleRole).toBool();
     }));
     CHECK_FALSE(tree->data(tree->findIndexByNodeId(component_id, 1), TreeModel::IsVisibleRole).toBool());
 
@@ -1151,7 +1346,7 @@ TEST_CASE("Actual QML keeps reported visibility when a subtype re-enters the tre
     report(true, false);
     REQUIRE(waitForCondition([&] {
         const QModelIndex idx = tree->findIndexByNodeId(component_id, 1);
-        if (!idx.isValid())
+        if (!idx.isValid() || tree->rowCount(idx) != 2)
             return false;
         for (int i = 0; i < tree->rowCount(idx); ++i) {
             const QModelIndex child = tree->index(i, 0, idx);
@@ -1350,8 +1545,9 @@ TEST_CASE("Actual QML visibility entries dispatch to the intended components", "
                      [&notifications](Index component_id, bool mesh_visible, bool geometry_visible) {
                          notifications[component_id] = { mesh_visible, geometry_visible };
                      });
-    int show_depth = -1;
+    int target_depth = -1;
     bool show_scene = false;
+    bool isolate = false;
     SECTION("object tree toolbar")
     {
         show_scene = true;
@@ -1370,11 +1566,21 @@ TEST_CASE("Actual QML visibility entries dispatch to the intended components", "
         REQUIRE(show_all);
         REQUIRE(QMetaObject::invokeMethod(show_all, "triggered"));
     }
-    SECTION("object tree component show") { show_depth = 1; }
-    SECTION("object tree mesh show") { show_depth = 2; }
-    SECTION("object tree model show") { show_depth = 0; }
-    const bool show_model = show_depth == 0;
-    if (show_depth >= 0) {
+    SECTION("object tree component show") { target_depth = 1; }
+    SECTION("object tree mesh show") { target_depth = 2; }
+    SECTION("object tree model show") { target_depth = 0; }
+    SECTION("object tree component isolation")
+    {
+        target_depth = 1;
+        isolate = true;
+    }
+    SECTION("object tree mesh isolation")
+    {
+        target_depth = 2;
+        isolate = true;
+    }
+    const bool show_model = target_depth == 0;
+    if (target_depth >= 0) {
         // 软件场景图仅布局对象树，保留真实菜单的创建、可见性和触发接线检查。
         QQuickWindow host;
         host.resize(300, 600);
@@ -1395,7 +1601,7 @@ TEST_CASE("Actual QML visibility entries dispatch to the intended components", "
         auto node_index = tree->findIndexByNodeId(id, 1);
         if (show_model)
             node_index = node_index.parent();
-        else if (show_depth == 2)
+        else if (target_depth == 2)
             node_index = tree->index(0, 0, node_index);
         auto* selection_model = tree_view->property("selectionModel").value<QItemSelectionModel*>();
         REQUIRE(selection_model);
@@ -1408,19 +1614,19 @@ TEST_CASE("Actual QML visibility entries dispatch to the intended components", "
         auto* menu = f.tree->findChild<QObject*>("objectTreeNodeMenu");
         REQUIRE(menu);
         REQUIRE(menu->property("visible").toBool());
-        auto* show = findMenuItem(*f.tree, *menu, QStringLiteral("显示"));
-        REQUIRE(show);
-        CHECK(show->property("visible").toBool());
-        CHECK(show->property("height").toDouble() > 0);
-        REQUIRE(QMetaObject::invokeMethod(show, "triggered"));
+        auto* action = findMenuItem(*f.tree, *menu, isolate ? QStringLiteral("隔离") : QStringLiteral("显示"));
+        REQUIRE(action);
+        CHECK(action->property("visible").toBool());
+        CHECK(action->property("height").toDouble() > 0);
+        REQUIRE(QMetaObject::invokeMethod(action, "triggered"));
         REQUIRE(QMetaObject::invokeMethod(menu, "close"));
     }
     const auto check_visibility = [&](Index component_id, bool expected) {
         const auto index = tree->findIndexByNodeId(component_id, 1);
         CHECK(tree->data(index, TreeModel::IsVisibleRole).toBool() == expected);
-        CHECK(notifications.contains(component_id) == expected);
-        if (expected)
-            CHECK(notifications.at(component_id) == std::make_pair(true, false));
+        CHECK(notifications.contains(component_id) == (expected || isolate));
+        if (expected || isolate)
+            CHECK(notifications.at(component_id) == std::make_pair(expected, false));
     };
     check_visibility(id, true);
     check_visibility(second_id, show_scene || show_model);
@@ -1921,8 +2127,8 @@ TEST_CASE("Actual QML shows unavailable menu for deep rows", "[QML][tree][select
 
     ComponentDatas components;
     auto component = std::make_unique<ComponentData>();
-    component->mesh = std::make_unique<MeshData>();
-    component->mesh->solid_types_.assign(1, 0);
+    component->geometry = std::make_unique<GeometryData>();
+    component->geometry->setRootShape(GeometryBuilder::makeBox(0, 0, 0, 1, 1, 1));
     components.push_back(std::move(component));
     const Index model_id = model.addModel("deep menu fixture", std::move(components));
     const Index component_id = model.modelById(model_id)->componentIds().front();
@@ -2229,21 +2435,21 @@ TEST_CASE("Actual QML preserves expanded rows across incremental imports and del
     REQUIRE(is_expanded(initial_row));
 
     const Index third_model = model.addModel("third", make_components());
-    QCoreApplication::processEvents();
+    REQUIRE(waitForCondition([&] { return tree_model->findIndexByNodeId(third_model, 0).isValid(); }));
     CHECK(resets == 0);
     int row = row_of(tree_model->findIndexByNodeId(target_component, 1));
     REQUIRE(row >= 0);
     CHECK(is_expanded(row));
 
     model.removeModel(first_model);
-    QCoreApplication::processEvents();
+    REQUIRE(waitForCondition([&] { return !tree_model->findIndexByNodeId(first_model, 0).isValid(); }));
     CHECK(resets == 0);
     row = row_of(tree_model->findIndexByNodeId(target_component, 1));
     REQUIRE(row >= 0);
     CHECK(is_expanded(row));
 
     model.removeModel(third_model);
-    QCoreApplication::processEvents();
+    REQUIRE(waitForCondition([&] { return !tree_model->findIndexByNodeId(third_model, 0).isValid(); }));
     CHECK(resets == 0);
     row = row_of(tree_model->findIndexByNodeId(target_component, 1));
     REQUIRE(row >= 0);
@@ -2264,11 +2470,17 @@ TEST_CASE("Actual QML expands and collapses object tree subtrees", "[QML][tree]"
     auto make_component = [](bool with_solid, bool with_geometry) {
         auto component = std::make_unique<ComponentData>();
         component->mesh = std::make_unique<MeshData>();
-        component->mesh->vertex_positions_ = { { 0.0, 0.0, 0.0 }, { 1.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0 } };
-        component->mesh->vertex_count_ = 3;
-        component->mesh->face_vertices_offset_.assign(2, 0);
-        if (with_solid)
-            component->mesh->solid_types_.assign(1, 0);
+        // 使用真实三角形与四面体，保证递归展开确实到达单元类型叶子。
+        auto& mesh = *component->mesh;
+        mesh.vertex_positions_ = { { 0.0, 0.0, 0.0 }, { 1.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0 }, { 0.0, 0.0, 1.0 } };
+        mesh.vertex_count_ = 4;
+        mesh.face_vertices_ = { 0, 1, 2 };
+        mesh.face_vertices_offset_ = { 0, 3 };
+        if (with_solid) {
+            mesh.solid_types_ = { 10 };
+            mesh.solid_vertices_ = { 0, 1, 2, 3 };
+            mesh.solid_vertices_offset_ = { 0, 4 };
+        }
         if (with_geometry)
             component->geometry = std::make_unique<GeometryData>();
         return component;
@@ -2276,10 +2488,10 @@ TEST_CASE("Actual QML expands and collapses object tree subtrees", "[QML][tree]"
 
     ComponentDatas components_a;
     components_a.push_back(make_component(true, true));
-    const Index model_a = model.addModel("levels-a", std::move(components_a));
+    const Index model_a = model.addModel("subtrees-a", std::move(components_a));
     ComponentDatas components_b;
     components_b.push_back(make_component(false, false));
-    const Index model_b = model.addModel("levels-b", std::move(components_b));
+    const Index model_b = model.addModel("subtrees-b", std::move(components_b));
     REQUIRE(tree_model->refresh());
 
     const Index component_a = model.modelById(model_a)->componentIds().front();
@@ -2298,6 +2510,8 @@ TEST_CASE("Actual QML expands and collapses object tree subtrees", "[QML][tree]"
     REQUIRE(mesh_b_index.isValid());
     const QModelIndex mesh_child_index = tree_model->index(0, 0, mesh_a_index);
     REQUIRE(mesh_child_index.isValid());
+    const QModelIndex type_index = tree_model->index(0, 0, mesh_child_index);
+    REQUIRE(type_index.isValid());
 
     auto settle = [&] {
         REQUIRE(QMetaObject::invokeMethod(tree_view, "forceLayout"));
@@ -2350,10 +2564,12 @@ TEST_CASE("Actual QML expands and collapses object tree subtrees", "[QML][tree]"
     REQUIRE(row_of(mesh_a_index) >= 0);
     CHECK(is_expanded(row_of(mesh_a_index)));
     REQUIRE(row_of(mesh_child_index) >= 0);
-    CHECK_FALSE(is_expanded(row_of(mesh_child_index)));
+    CHECK(is_expanded(row_of(mesh_child_index)));
+    REQUIRE(row_of(type_index) >= 0);
+    CHECK_FALSE(is_expanded(row_of(type_index)));
     REQUIRE(row_of(model_b_index) >= 0);
     CHECK_FALSE(is_expanded(row_of(model_b_index)));
-    CHECK(rows() == 7);
+    CHECK(rows() == 9);
 
     // 折叠组件子树只收起该组件及其后代。
     collapse_subtree(component_a_index);
@@ -2365,17 +2581,18 @@ TEST_CASE("Actual QML expands and collapses object tree subtrees", "[QML][tree]"
     expand_subtree(component_a_index);
     REQUIRE(row_of(mesh_a_index) >= 0);
     CHECK(is_expanded(row_of(mesh_a_index)));
-    CHECK(rows() == 7);
+    CHECK(rows() == 9);
 
     collapse_subtree(mesh_a_index);
     REQUIRE(row_of(mesh_a_index) >= 0);
     CHECK_FALSE(is_expanded(row_of(mesh_a_index)));
     CHECK(row_of(mesh_child_index) == -1);
+    CHECK(row_of(type_index) == -1);
     CHECK(rows() == 5);
 
     expand_subtree(mesh_a_index);
     REQUIRE(row_of(mesh_child_index) >= 0);
-    CHECK(rows() == 7);
+    CHECK(rows() == 9);
 
     collapse_subtree(model_a_index);
     CHECK(row_of(component_a_index) == -1);
@@ -2388,14 +2605,14 @@ TEST_CASE("Actual QML expands and collapses object tree subtrees", "[QML][tree]"
     CHECK(is_expanded(row_of(component_b_index)));
     REQUIRE(row_of(mesh_b_index) >= 0);
     CHECK(is_expanded(row_of(mesh_b_index)));
-    CHECK(rows() == 5);
+    CHECK(rows() == 6);
 
     collapse_subtree(model_b_index);
     CHECK(rows() == 2);
 
     // 空白区全局展开/折叠作用于所有模型。
     expand_all();
-    CHECK(rows() == 10);
+    CHECK(rows() == 13);
     CHECK(is_expanded(row_of(model_a_index)));
     CHECK(is_expanded(row_of(model_b_index)));
 
@@ -2896,4 +3113,58 @@ TEST_CASE("Actual QML permits only single-row commands for viewport selection", 
     undo->undo();
     CHECK(model.findComponent(ids[1]));
     CHECK(undo->undoLabel() == seed_label);
+}
+
+TEST_CASE("Actual QML keeps type commands available when the mesh is closed next to CAD", "[QML][visibility][mesh-types]")
+{
+    application();
+    QmlFixture f;
+    auto& model = *f.manager->getModelManager();
+    model.setUndoRecorder(nullptr);
+
+    // 一个组件同时显示 CAD 和仅含三角面的网格。
+    auto component = std::make_unique<ComponentData>();
+    component->geometry = std::make_unique<GeometryData>();
+    component->geometry->setRootShape(GeometryBuilder::makeBox(0, 0, 0, 1, 1, 1));
+    component->mesh = std::make_unique<MeshData>();
+    auto& mesh = *component->mesh;
+    mesh.vertex_positions_ = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 } };
+    mesh.vertex_count_ = 3;
+    mesh.face_vertices_ = { 0, 1, 2 };
+    mesh.face_vertices_offset_ = { 0, 3 };
+    ComponentDatas components;
+    components.push_back(std::move(component));
+    const auto model_id = model.addModel("filtered mesh and CAD", std::move(components));
+    const auto id = model.modelById(model_id)->componentIds().front();
+    auto* tree = f.tree->findChild<TreeModel*>();
+    auto* viewport = f.viewport->findChild<QRenderWindow*>();
+    REQUIRE(tree);
+    REQUIRE(viewport);
+    REQUIRE(tree->refresh());
+
+    const auto component_index = tree->findIndexByNodeId(id, 1);
+    const auto mesh_index = tree->index(0, 0, component_index);
+    const auto geometry_index = tree->index(1, 0, component_index);
+    const auto triangle = tree->index(0, 0, tree->index(0, 0, mesh_index));
+    REQUIRE(tree->data(triangle, TreeModel::CanToggleVisibilityRole).toBool());
+    REQUIRE(tree->data(geometry_index, TreeModel::IsVisibleRole).toBool());
+    REQUIRE(tree->requestVisibility(triangle, false));
+    CHECK_FALSE(tree->data(mesh_index, TreeModel::IsVisibleRole).toBool());
+
+    // CAD 眼睛独立回传，保留网格已隐藏的类型。
+    int mesh_cell_updates = 0;
+    const auto connection = QObject::connect(viewport, &QRenderWindow::meshCellVisibilityChanged, tree,
+        [&](Index, const QVariantList&) { ++mesh_cell_updates; });
+    const auto disconnect = qScopeGuard([&] { QObject::disconnect(connection); });
+    REQUIRE(tree->requestVisibility(geometry_index, false));
+    CHECK_FALSE(tree->data(geometry_index, TreeModel::IsVisibleRole).toBool());
+    REQUIRE(tree->requestVisibility(geometry_index, true));
+    CHECK(tree->data(geometry_index, TreeModel::IsVisibleRole).toBool());
+    CHECK(mesh_cell_updates == 0);
+    CHECK_FALSE(tree->data(triangle, TreeModel::IsVisibleRole).toBool());
+
+    viewport->setMeshVisibility(id, false);
+    CHECK(tree->data(geometry_index, TreeModel::IsVisibleRole).toBool());
+    REQUIRE(tree->requestVisibility(triangle, true));
+    CHECK(tree->data(mesh_index, TreeModel::IsVisibleRole).toBool());
 }

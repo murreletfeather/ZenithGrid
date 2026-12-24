@@ -8,6 +8,7 @@
 #include <limits>
 #include <stdexcept>
 #include <vtkCellData.h>
+#include <vtkCellType.h>
 #include <vtkDataArray.h>
 #include <vtkIdTypeArray.h>
 #include <vtkPlane.h>
@@ -99,6 +100,78 @@ TEST_CASE("Scalar range filters edge and solid cells but rejects points", "[scal
     REQUIRE(filtered->solid_internal_edges->GetCellData()->GetArray("solid_value"));
     CHECK(filtered->visible_faces->GetNumberOfCells() == original->visible_faces->GetNumberOfCells());
     CHECK_THROWS_AS(pipeline.setScalarConfig(ScalarDisplayConfig { "point_value", { }, std::array { 0.0, 1.0 } }), std::invalid_argument);
+}
+
+TEST_CASE("Mesh cell types compose with scalar ranges using original cell identity", "[mesh-types][scalar-range]")
+{
+    auto mesh = scalarMesh();
+    MeshPipelineData pipeline;
+    pipeline.loadModelData(MakeMeshDataVtk(mesh));
+    const auto original = pipeline.createSnapshot();
+
+    SECTION("Face types and manual hiding survive compressed range indices")
+    {
+        pipeline.hideFaces({ 2 });
+        pipeline.setScalarConfig(ScalarDisplayConfig { "value", { }, std::array { 1.0, 4.0 } });
+        pipeline.setCellTypeVisibility(2, VTK_TRIANGLE, false);
+        const auto filtered = pipeline.createSnapshot();
+        auto* ids = vtkIdTypeArray::SafeDownCast(filtered->visible_faces->GetCellData()->GetArray("PrecessFaceIds"));
+        REQUIRE(ids);
+        REQUIRE(ids->GetNumberOfValues() == 1);
+        CHECK(ids->GetValue(0) == 3);
+        CHECK(pipeline.scalarRange("value") == std::array { 0.0, 4.0 });
+
+        // 换代清空所有旧单元隐藏 ID，已应用的标量范围仍生效。
+        pipeline.loadModelData(MakeMeshDataVtk(mesh));
+        const auto reloaded = pipeline.createSnapshot();
+        CHECK_FALSE(reloaded->hasHiddenCells());
+        REQUIRE(reloaded->scalar_config);
+        CHECK(reloaded->scalar_config->display == filtered->scalar_config->display);
+        CHECK(reloaded->visible_faces->GetNumberOfCells() == 4);
+        CHECK_FALSE(pipeline.setCellTypeVisibility(2, VTK_TRIANGLE, true));
+        pipeline.setScalarConfig(std::nullopt);
+        CHECK(pipeline.createSnapshot()->visible_faces->GetNumberOfCells() == 5);
+        CHECK(filtered->visible_faces->GetNumberOfCells() == 1);
+    }
+
+    SECTION("hiding 1D clears the filtered lines and restoring 1D keeps the range")
+    {
+        pipeline.setScalarConfig(ScalarDisplayConfig { "edge_value", { }, std::array { 4.0, 4.0 } });
+        REQUIRE(pipeline.createSnapshot()->visible_edges->GetNumberOfCells() == 1);
+        REQUIRE(pipeline.setCellTypeVisibility(1, -1, false));
+        CHECK(pipeline.createSnapshot()->visible_edges->GetNumberOfCells() == 0);
+        REQUIRE(pipeline.setCellTypeVisibility(1, -1, true));
+        const auto restored = pipeline.createSnapshot();
+        REQUIRE(restored->visible_edges->GetNumberOfCells() == 1);
+        auto* ids = vtkIdTypeArray::SafeDownCast(restored->visible_edges->GetCellData()->GetArray("vtkOriginalCellIds"));
+        REQUIRE(ids);
+        CHECK(ids->GetValue(0) == 4);
+    }
+
+    SECTION("Solid types filter the range result without replacing original IDs")
+    {
+        pipeline.setScalarConfig(ScalarDisplayConfig { "solid_value", { }, std::array { 1.0, 1.0 } });
+        const auto ranged = pipeline.createSnapshot();
+        CHECK(ranged->solid_internal_edges == original->solid_internal_edges);
+        pipeline.setCellTypeVisibility(3, VTK_HEXAHEDRON, false);
+        const auto typed = pipeline.createSnapshot();
+        REQUIRE(typed->solid_surface->GetNumberOfCells() == 5);
+        auto* ids = vtkIdTypeArray::SafeDownCast(typed->solid_surface->GetCellData()->GetArray("vtkOriginalCellIds"));
+        REQUIRE(ids);
+        for (vtkIdType id = 0; id < ids->GetNumberOfValues(); ++id)
+            CHECK(ids->GetValue(id) == 1);
+        CHECK(typed->solid_internal_edges->GetNumberOfCells() == 9);
+        // 改变范围不重建内部边线缓存；内部线框由原始体和隐藏 ID 决定。
+        pipeline.setScalarConfig(ScalarDisplayConfig { "solid_value", { }, std::array { 0.0, 0.0 } });
+        const auto empty = pipeline.createSnapshot();
+        CHECK(empty->solid_surface->GetNumberOfCells() == 0);
+        CHECK(empty->solid_internal_edges == typed->solid_internal_edges);
+        pipeline.setScalarConfig(std::nullopt);
+        CHECK(pipeline.createSnapshot()->solid_surface->GetNumberOfCells() == 5);
+        pipeline.setCellTypeVisibility(3, VTK_WEDGE, false);
+        CHECK(pipeline.createSnapshot()->solid_surface->GetNumberOfCells() == 0);
+        CHECK(typed->solid_surface->GetNumberOfCells() == 5);
+    }
 }
 
 TEST_CASE("Scalar range full values survive empty results missing values and clipping", "[scalar-range]")

@@ -693,6 +693,10 @@ Page {
                     App.selection.selectionUpdated(myItem.selectedIDs)
             }
 
+            onMeshCellVisibilityChanged: function(componentId, hiddenCounts) {
+                App.registry.treeModel.syncMeshCellVisibility(componentId, hiddenCounts)
+            }
+
             onComponentVisibilityChanged: function(componentId, meshVisible, geometryVisible) {
                 App.registry.treeModel.syncComponentVisibility(componentId, meshVisible, geometryVisible)
             }

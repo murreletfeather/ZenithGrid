@@ -2,6 +2,7 @@
  * @file TestRenderWindowMeshUpdates.cpp
  * @brief 不显示窗口地验证网格更新与属性渲染取消之间的边界，需要可用的 OpenGL 上下文。
  */
+#include "ComponentData.h"
 #include "MakeMeshData.h"
 #include "MakeMeshDataVtk.h"
 #include "MeshActorManager.h"
@@ -9,8 +10,13 @@
 #include "QRenderWindow.h"
 #include "QRenderWindowStyle.h"
 #include "QSelection.h"
+#include "ModelData.h"
+#include "ModelLayer.h"
+#include "QModelQuery.h"
+#include "SessionQuery.h"
 #include "renderStrategy/AttributeOperator.h"
 
+#include <QCoreApplication>
 #include <QGuiApplication>
 #include <QImage>
 #include <QImageWriter>
@@ -18,7 +24,12 @@
 #include <QQuickWindow>
 #include <QTemporaryDir>
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/catch_approx.hpp>
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <memory>
+#include <utility>
+#include <vector>
 #include <vtkActor.h>
 #include <vtkActorCollection.h>
 #include <vtkCamera.h>
@@ -28,7 +39,11 @@
 #include <vtkDisplaySizedImplicitPlaneWidget.h>
 #include <vtkIdTypeArray.h>
 #include <vtkPartitionedDataSet.h>
+#include <vtkCellType.h>
+#include <vtkPolyData.h>
 #include <vtkPolyDataMapper.h>
+#include <vtkRenderWindow.h>
+#include <vtkRenderWindowInteractor.h>
 #include <vtkTexture.h>
 #include <vtkUnstructuredGrid.h>
 
@@ -127,13 +142,44 @@ TEST_CASE("Mesh reload preserves non-scalar rendering and explicit scalar cancel
     viewport.flush();
     CHECK(attributes.getFaceActor()->GetTexture() == texture.GetPointer());
 
-    // 向量策略同样不能因缺少标量配置而被取消。
-    REQUIRE(viewport.item.setAttriMode(7, "f_normal_3", static_cast<int>(Mode::VECTOR), { }));
+    // 新组件即使有同名向量，也不会继承本组件启用的箭头。
+    REQUIRE(viewport.item.setAttriMode(7, "f_normal_3", static_cast<int>(Mode::VECTOR), { { "glyph_scale", 2.5 } }));
     viewport.flush();
     REQUIRE(attributes.getGlyph3DActor()->GetVisibility());
+    viewport.item.loadMeshData(8, MakeMeshDataVtk(mesh));
+    viewport.flush();
+    const auto other_actor = scene->mesh_actor_manager_->getComponentActor(8);
+    REQUIRE(other_actor);
+    CHECK_FALSE(AttributeOperator(other_actor.get()).getGlyph3DActor()->GetVisibility());
+    auto* glyph_mapper = attributes.getGlyph3DMapper();
+    glyph_mapper->Update();
+    const auto all_glyph_points = glyph_mapper->GetInput()->GetNumberOfPoints();
+    REQUIRE(all_glyph_points > 0);
+    // 重载前只画两个四边形的箭头，源网格换代后清除旧隐藏 ID。
+    viewport.item.setMeshCellVisibility(7, 2, VTK_TRIANGLE, false);
+    viewport.flush();
+    glyph_mapper->Update();
+    REQUIRE(glyph_mapper->GetInput()->GetNumberOfPoints() * 5 == all_glyph_points * 2);
+    const double old_center_x = attributes.getFaceGlyphInput("f_normal_3")->GetBounds()[0];
+    for (auto& point : mesh.vertex_positions_)
+        point[0] += 10.0;
+    mesh.face_attributes_.at("f_normal_3")[2] = 2.0;
     viewport.item.loadMeshData(7, MakeMeshDataVtk(mesh));
     viewport.flush();
-    CHECK(attributes.getGlyph3DActor()->GetVisibility());
+    REQUIRE(attributes.getGlyph3DActor()->GetVisibility());
+    glyph_mapper->Update();
+    CHECK(glyph_mapper->GetInput()->GetNumberOfPoints() == all_glyph_points);
+    CHECK(attributes.getFaceGlyphInput("f_normal_3")->GetBounds()[0] == Catch::Approx(old_center_x + 10.0));
+    // 四边形 0 的新向量朝 +Z、长度为 2，沿用当前缩放 2.5 后高度应为 5。
+    CHECK(glyph_mapper->GetInput()->GetBounds()[5] == Catch::Approx(5.0));
+    viewport.item.setMeshCellVisibility(7, 2, -1, false);
+    viewport.flush();
+    glyph_mapper->Update();
+    CHECK(glyph_mapper->GetInput()->GetNumberOfPoints() == 0);
+    viewport.item.setMeshCellVisibility(7, 2, -1, true);
+    viewport.flush();
+    glyph_mapper->Update();
+    CHECK(glyph_mapper->GetInput()->GetNumberOfPoints() == all_glyph_points);
     viewport.item.cancelComponentAttri(7);
     viewport.flush();
     CHECK_FALSE(attributes.getGlyph3DActor()->GetVisibility());
@@ -370,4 +416,205 @@ TEST_CASE("Isolating a mesh leaves hidden meshes pending until shown", "[visibil
     auto* ids = vtkIdTypeArray::SafeDownCast(clipped->GetCellData()->GetArray("vtkOriginalCellIds"));
     REQUIRE(ids);
     CHECK(ids->GetValue(0) == 1);
+}
+
+TEST_CASE("Viewport mesh type visibility clears selection when outputs are rebuilt", "[mesh-types][no-window]")
+{
+    ensureTestApplication();
+
+    ModelLayer model;
+    auto component = std::make_unique<ComponentData>();
+    component->mesh = std::make_unique<MeshData>();
+    auto& mesh = *component->mesh;
+    mesh.init();
+    mesh.vertex_positions_ = { { 0, 0, 0 }, { 2, 0, 0 }, { 0, 2, 0 }, { 3, 0, 0 }, { 3, 2, 0 } };
+    mesh.face_vertices_ = { 0, 1, 2 };
+    mesh.face_vertices_offset_ = { 0, 3 };
+    mesh.edge_vertices_ = { 3, 4 };
+    ComponentDatas components;
+    components.push_back(std::move(component));
+    const auto model_id = model.addModel("1D visibility", std::move(components));
+    const auto component_id = model.modelById(model_id)->componentIds().front();
+    session::SessionQuery query(model);
+    QModelQuery model_query(&query);
+    MeshUpdateViewport viewport;
+    viewport.item.setModelQuery(&model_query);
+    viewport.item.onComponentChanged(component_id);
+
+    // 通过视口的实际拾取入口选择面、组件或指定的边。
+    QRenderWindow::Data* scene = nullptr;
+    const auto pick = [&](double x, double y, bool append = false) {
+        viewport.item.dispatch_async([&](vtkRenderWindow* window, QQuickVTKItem::vtkUserData user_data) {
+            scene = QRenderWindow::Data::SafeDownCast(user_data);
+            REQUIRE(scene);
+            auto* renderer = scene->renderer_.GetPointer();
+            renderer->ResetCamera();
+            renderer->SetWorldPoint(x, y, 0.0, 1.0);
+            renderer->WorldToDisplay();
+            const auto* point = renderer->GetDisplayPoint();
+            auto* interactor = window->GetInteractor();
+            interactor->SetEventPosition(static_cast<int>(point[0]), static_cast<int>(point[1]));
+            interactor->SetControlKey(append);
+            scene->style_->SetClick();
+            scene->style_->OnLeftButtonUp();
+            interactor->SetControlKey(false);
+        });
+        viewport.flush();
+        QCoreApplication::processEvents();
+    };
+
+    const auto selectionIds = [&] {
+        const std::unique_ptr<QSelection> selection(viewport.item.selectedIDs());
+        REQUIRE(selection);
+        return selection->get()->ids;
+    };
+    const auto setTypeVisible = [&](int dimension, int type, bool visible) {
+        viewport.item.setMeshCellVisibility(component_id, dimension, type, visible);
+        viewport.flush();
+        QCoreApplication::processEvents();
+    };
+
+    const auto findHighlight = [&](vtkIdType cell_count) -> vtkPartitionedDataSet* {
+        REQUIRE(scene);
+        auto* props = scene->renderer_->GetActors();
+        props->InitTraversal();
+        while (auto* prop = props->GetNextActor()) {
+            if (!prop->GetVisibility() || prop->GetPickable())
+                continue;
+            if (auto* mapper = vtkCompositePolyDataMapper::SafeDownCast(prop->GetMapper())) {
+                auto* data = vtkPartitionedDataSet::SafeDownCast(mapper->GetInputDataObject(0, 0));
+                if (data && data->GetNumberOfCells() == cell_count)
+                    return data;
+            }
+        }
+        return nullptr;
+    };
+
+    SECTION("opening only 1D from a closed mesh clears the other selection") {
+        constexpr Index other_id = 8;
+        auto other_mesh = mesh.clone();
+        for (auto& point : other_mesh->vertex_positions_)
+            point[0] += 6.0;
+        viewport.item.loadMeshData(other_id, MakeMeshDataVtk(*other_mesh));
+
+        viewport.item.setSelectMode("Face");
+        pick(0.5, 0.5);
+        pick(6.5, 0.5, true);
+        REQUIRE(selectionIds() == std::vector<Index> { 0, 0 });
+
+        viewport.item.setMeshVisibility(component_id, false);
+        viewport.flush();
+        QCoreApplication::processEvents();
+        REQUIRE(selectionIds() == std::vector<Index> { 0 });
+
+        setTypeVisible(1, -1, true);
+        CHECK(selectionIds().empty());
+        const auto actor = scene->mesh_actor_manager_->getComponentActor(component_id);
+        REQUIRE(actor);
+        AttributeOperator attributes(actor.get());
+        attributes.getEdgeMapper()->Update();
+        attributes.getFaceMapper()->Update();
+        CHECK(attributes.getEdgeMapper()->GetInput()->GetNumberOfCells() == 1);
+        CHECK(attributes.getFaceMapper()->GetInput()->GetNumberOfCells() == 0);
+    }
+
+    SECTION("closing 1D clears component selection and a repeated request keeps a new selection") {
+        viewport.item.setSelectMode("Component");
+        pick(0.5, 0.5);
+        REQUIRE(selectionIds() == std::vector<Index> { component_id });
+        REQUIRE(findHighlight(2));
+
+        setTypeVisible(1, -1, false);
+        CHECK(selectionIds().empty());
+        pick(0.5, 0.5);
+        REQUIRE(selectionIds() == std::vector<Index> { component_id });
+        CHECK(findHighlight(1));
+
+        setTypeVisible(1, -1, false);
+        CHECK(selectionIds() == std::vector<Index> { component_id });
+        CHECK(findHighlight(1));
+
+        setTypeVisible(1, -1, true);
+        CHECK(selectionIds().empty());
+        pick(0.5, 0.5);
+        CHECK(findHighlight(2));
+    }
+
+    SECTION("closing 1D clears point or edge selection") {
+        bool points = false;
+        SECTION("point selection") { points = true; }
+        SECTION("edge selection") {}
+        viewport.item.setSelectMode(points ? "Vertex" : "Edge");
+        pick(points ? 0.0 : 0.75, points ? 0.0 : 0.1);
+        pick(3.0, points ? 0.0 : 1.0, true);
+        REQUIRE(selectionIds().size() == 2);
+        auto* highlighted = findHighlight(2);
+        REQUIRE(highlighted);
+
+        setTypeVisible(1, -1, false);
+        CHECK(selectionIds().empty());
+        CHECK(highlighted->GetNumberOfCells() == 0);
+        setTypeVisible(1, -1, true);
+        CHECK(selectionIds().empty());
+        CHECK(highlighted->GetNumberOfCells() == 0);
+    }
+
+    SECTION("face type changes clear selections across components and permit picking original IDs again") {
+        auto mixed = mesh.clone();
+        mixed->vertex_positions_.insert(mixed->vertex_positions_.end(),
+            { { 4, 0, 0 }, { 5, 0, 0 }, { 5, 1, 0 }, { 4, 1, 0 } });
+        mixed->face_vertices_.insert(mixed->face_vertices_.end(), { 5, 6, 7, 8 });
+        mixed->face_vertices_offset_.push_back(7);
+        viewport.item.loadMeshData(component_id, MakeMeshDataVtk(*mixed));
+
+        constexpr Index other_id = 8;
+        auto other = mesh.clone();
+        for (auto& point : other->vertex_positions_)
+            point[0] += 8.0;
+        viewport.item.loadMeshData(other_id, MakeMeshDataVtk(*other));
+        viewport.item.setSelectMode("Face");
+        pick(0.5, 0.5);
+        pick(4.5, 0.5, true);
+        pick(8.5, 0.5, true);
+        REQUIRE(selectionIds().size() == 3);
+        auto* highlighted = findHighlight(3);
+        REQUIRE(highlighted);
+
+        // 隐藏三角形后四边形的渲染下标前移，重选仍须返回原始面 ID。
+        setTypeVisible(2, VTK_TRIANGLE, false);
+        CHECK(selectionIds().empty());
+        CHECK(highlighted->GetNumberOfCells() == 0);
+        pick(4.5, 0.5);
+        REQUIRE(selectionIds() == std::vector<Index> { 1 });
+
+        setTypeVisible(2, VTK_TRIANGLE, true);
+        CHECK(selectionIds().empty());
+        CHECK(highlighted->GetNumberOfCells() == 0);
+        pick(0.5, 0.5);
+        CHECK(selectionIds() == std::vector<Index> { 0 });
+    }
+
+    SECTION("solid type changes clear selection before remapping the visible solid") {
+        auto solids = MakeMeshData();
+        solids.face_vertices_.clear();
+        solids.face_vertices_offset_ = { 0 };
+        solids.edge_vertices_.clear();
+        viewport.item.loadMeshData(component_id, MakeMeshDataVtk(solids));
+        viewport.item.setSelectMode("Solid");
+        pick(0.5, 0.5);
+        pick(3.5, 0.25, true);
+        REQUIRE(selectionIds() == std::vector<Index> { 0, 1 });
+        auto* highlighted = findHighlight(11); // 六面体 6 面，楔体 5 面。
+        REQUIRE(highlighted);
+
+        setTypeVisible(3, VTK_HEXAHEDRON, false);
+        CHECK(selectionIds().empty());
+        CHECK(highlighted->GetNumberOfCells() == 0);
+        pick(3.5, 0.25);
+        REQUIRE(selectionIds() == std::vector<Index> { 1 });
+
+        setTypeVisible(3, VTK_HEXAHEDRON, true);
+        CHECK(selectionIds().empty());
+        CHECK(highlighted->GetNumberOfCells() == 0);
+    }
 }

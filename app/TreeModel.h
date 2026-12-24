@@ -3,20 +3,34 @@
 #include <QAbstractItemModel>
 #include <QList>
 #include <QVariant>
+#include <QVariantList>
 #include <QVector>
 #include <QtQml/qqmlregistration.h>
+#include <map>
 #include <span>
 #include <unordered_map>
+#include <utility>
 
 #include "QModelQuery.h"
+#include "SessionQuery.h"
 
 class QTimer;
 
+/** @brief 对象树节点；维度和单元类型共同确定网格类型叶的身份。 */
 struct TreeNode {
     enum class NodeType {
-        Model, Component, Mesh, Geometry,
-        D2, D3,
-        Vertex, Edge, Face, Solid
+        Model,
+        Component,
+        Mesh,
+        Geometry,
+        D2,
+        D3,
+        Vertex,
+        Edge,
+        Face,
+        Solid,
+        CellType,
+        D1
     };
 
     QString name;
@@ -24,6 +38,7 @@ struct TreeNode {
     int nodeId = -1;
     NodeType nodeType = NodeType::Component;
     bool isVisible = true;
+    int cellType = -1;
     QVector<TreeNode*> children;
     TreeNode* parent = nullptr;
 
@@ -68,13 +83,15 @@ public:
     Q_INVOKABLE bool refresh();
     //! @brief 所有数据/结构通知的唯一入口，经 50ms 定时器合并后统一对账。
     Q_INVOKABLE void requestRefresh();
-    //! @brief 只发送节点显隐意图；展示状态由管线回传后更新。
+    //! @brief 发送整体显隐或按类型批量显隐请求。
     Q_INVOKABLE bool requestVisibility(const QModelIndex& idx, bool visible);
     Q_INVOKABLE QModelIndex findIndexByNodeId(int nodeId, int depth) const;
     //! @brief 按输入顺序批量查找组件行，未入树的组件返回无效索引。
     Q_INVOKABLE QVariantList findComponentIndexes(const QList<int>& componentIds) const;
     //! @brief 按模型发送全部节点的显隐请求，不提前修改展示副本。
     Q_INVOKABLE void requestAllVisibility(bool visible);
+    /** @brief 模型通知使指定组件的类型统计缓存失效。 */
+    Q_INVOKABLE void invalidateMeshCellTypeCounts(Index component_id);
 
     /**
      * @brief 接收 GUI 管线回传的完整组件显隐结果（不是用户显隐命令）
@@ -84,18 +101,26 @@ public:
      * @note 这是显隐状态唯一写入点；对象树的用户入口只发请求。
      */
     Q_INVOKABLE void syncComponentVisibility(Index component_id, bool mesh_visible, bool geometry_visible);
+    /** @brief 更新由原始单元隐藏 ID 派生的眼睛状态。 */
+    Q_INVOKABLE void syncMeshCellVisibility(Index component_id, const QVariantList& hidden_counts);
 
     QObject* getModelQuery() const { return modelQuery_; }
+    /** @brief 更换查询时清理统计与显隐副本；相同查询保留节点和管线回传。 */
     void setModelQuery(QObject* query);
 
 signals:
     /** @brief 请求模型、组件、Mesh 或 Geometry 显隐；object_id 为真实模型或组件身份。 */
     void visibilityRequested(int node_type, int object_id, bool visible);
+    /** @brief 请求调整单元类型或整个维度（cell_type=-1），最终状态由 GUI 管线回传。 */
+    void meshCellVisibilityRequested(int component_id, int dimension, int cell_type, bool visible);
 
 private:
+    /** @brief 本轮网格对账数据；总量为轻量查询，类型列表复用按通知失效的缓存。 */
     struct MeshNodeInfo {
+        int edge_count = 0;
         int face_count = 0;
         int solid_count = 0;
+        session::MeshCellTypeCounts cell_types;
     };
     struct GeometryNodeInfo {
         int vertex_count = 0;
@@ -117,10 +142,11 @@ private:
         int component_count = 0;
         QVector<ComponentNodeInfo> components;
     };
-    //! @brief GUI 管线回传的组件子类型总开关。
+    //! @brief GUI 管线回传的组件总开关。
     struct SubVisibility {
         bool mesh = true;
         bool geometry = true;
+        QVariantList hidden_counts;
     };
 
     static int meshChildCount(const MeshNodeInfo& info, TreeNode::NodeType type);
@@ -133,10 +159,12 @@ private:
     int visibilityState(const TreeNode* node) const;
     /** @brief 只通知祖先节点，不重复发送已单独处理的子树。 */
     void notifyAncestors(TreeNode* node);
-    SubVisibility subVisibility(Index component_id) const;
+    const SubVisibility& subVisibility(Index component_id) const;
 
-    ModelNodeInfo queryModel(Index model_id) const;
-    void fillComponentData(ComponentNodeInfo& info) const;
+    /** @brief 为本轮对账准备模型及组件数据，复用按通知失效的类型统计缓存。 */
+    ModelNodeInfo queryModel(Index model_id);
+    /** @brief 填充组件展示数据；仅缓存缺失时显式统计原始网格类型。 */
+    void fillComponentData(ComponentNodeInfo& info);
 
     TreeNode* buildModelNode(const ModelNodeInfo& info);
     TreeNode* buildComponentNode(const ComponentNodeInfo& info);
@@ -146,6 +174,8 @@ private:
     void syncModelNode(TreeNode* node, const ModelNodeInfo& info);
     void syncComponentNode(TreeNode* node, const ComponentNodeInfo& info);
     void syncMeshNode(TreeNode* node, const MeshNodeInfo& info);
+    /** @brief 在同一维度内按单元类型协调叶节点，保留未移除节点的身份和持久索引。 */
+    void syncCellTypeChildren(TreeNode* group, const std::map<int, Index>& type_counts);
     void syncGeometryNode(TreeNode* node, const GeometryNodeInfo& info);
 
     struct CountChildSpec {
@@ -165,6 +195,7 @@ private:
     void reconcileAllFromQuery();
     //! @brief 重建渲染回传使用的组件查找缓存；结构对账不依赖该索引。
     void rebuildComponentLookup();
+    /** @brief 定时处理已合并的树刷新请求。 */
     void flushPendingRefresh();
 
     TreeNode* rootNode = nullptr;
@@ -173,8 +204,9 @@ private:
     QTimer* refresh_timer_ = nullptr;
     bool refresh_pending_ = false;
     bool refreshing_ = false;
-    //! @brief GUI 管线回传的子类型总开关；缺省为可见，对象树不写用户设置。
+    //! @brief GUI 管线回传的显隐结果；缺省为可见。
     std::unordered_map<Index, SubVisibility> sub_visibility_;
+    std::map<Index, session::MeshCellTypeCounts> mesh_cell_type_counts_; //> 仅在类型统计缓存缺失时扫描单元
     //! @brief 渲染回传的组件节点查找缓存；仅用于显隐同步，不参与结构权威。
     std::unordered_map<Index, TreeNode*> component_lookup_;
 };

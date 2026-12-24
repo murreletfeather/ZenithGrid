@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <spdlog/spdlog.h>
 #include <stdexcept>
+#include <utility>
 #include <vtkActor.h>
 #include <vtkCellData.h>
 #include <vtkDataSetAttributes.h>
@@ -92,10 +93,7 @@ void MeshActor::applyDataSnapshot(std::shared_ptr<const MeshDataSnapshot> snapsh
     const bool reloaded = snapshot->generation != data_generation_;
     const bool display_changed = visibility_ != snapshot->visible;
     const bool isolation_changed = !data_snapshot_ || data_snapshot_->elements_isolated != snapshot->elements_isolated;
-    const bool vector_input_changed = reloaded || isolation_changed
-        || data_snapshot_->visible_faces != snapshot->visible_faces
-        || data_snapshot_->clipped_solids != snapshot->clipped_solids;
-    data_snapshot_ = std::move(snapshot);
+    const auto previous = std::exchange(data_snapshot_, std::move(snapshot));
     const auto& data = *data_snapshot_;
     data_generation_ = data.generation;
     data_revision_ = data.revision;
@@ -135,11 +133,12 @@ void MeshActor::applyDataSnapshot(std::shared_ptr<const MeshDataSnapshot> snapsh
     face_mapper_->Modified();
     // 裁剪可能让体表面从全三角面变为包含四边形，同步更新内部对角线的屏蔽逻辑。
     solid_mapper_->Modified();
-    if (vector_input_changed) {
+    if (previous) {
         if (auto* strategy = dynamic_cast<AttriRenderStrategyVector*>(render_strategy_.get()))
-            strategy->refreshInput(AttributeOperator(this));
+            strategy->refreshInput(AttributeOperator(this), *previous, data);
     }
-    if (reloaded || display_changed || isolation_changed)
+    if (reloaded || display_changed || isolation_changed
+        || (data.elements_isolated && previous->hidden_edge_ids != data.hidden_edge_ids))
         applyStyle();
 }
 
@@ -202,6 +201,9 @@ void MeshActor::applyStyle()
         solid_mapper_->SetInputConnection(solid_surface_source_->GetOutputPort());
     }
 
+    // 隔离后由原始边的显隐决定是否启用 actor；裁剪只控制其输入。
+    const bool show_edges = !isolated
+        || data_snapshot_->hidden_edge_ids.size() < static_cast<std::size_t>(edge_data_->GetNumberOfCells());
     switch (style_) {
     case MeshRenderStyle::FaceWithEdges:
         solid_actor_->SetVisibility(true);
@@ -212,7 +214,7 @@ void MeshActor::applyStyle()
         face_actor_->GetProperty()->SetRepresentationToSurface();
         face_actor_->GetProperty()->SetEdgeVisibility(true);
         face_actor_->GetProperty()->SetOpacity(1.0);
-        edge_actor_->SetVisibility(!isolated);
+        edge_actor_->SetVisibility(show_edges);
         break;
     case MeshRenderStyle::Face:
         solid_actor_->SetVisibility(true);
@@ -234,7 +236,7 @@ void MeshActor::applyStyle()
         face_actor_->GetProperty()->SetRepresentationToSurface();
         face_actor_->GetProperty()->SetEdgeVisibility(true);
         face_actor_->GetProperty()->SetOpacity(0.75);
-        edge_actor_->SetVisibility(!isolated);
+        edge_actor_->SetVisibility(show_edges);
         break;
     case MeshRenderStyle::Transparent50:
         solid_actor_->SetVisibility(true);
@@ -245,7 +247,7 @@ void MeshActor::applyStyle()
         face_actor_->GetProperty()->SetRepresentationToSurface();
         face_actor_->GetProperty()->SetEdgeVisibility(true);
         face_actor_->GetProperty()->SetOpacity(0.50);
-        edge_actor_->SetVisibility(!isolated);
+        edge_actor_->SetVisibility(show_edges);
         break;
     case MeshRenderStyle::Transparent25:
         solid_actor_->SetVisibility(true);
@@ -256,7 +258,7 @@ void MeshActor::applyStyle()
         face_actor_->GetProperty()->SetRepresentationToSurface();
         face_actor_->GetProperty()->SetEdgeVisibility(true);
         face_actor_->GetProperty()->SetOpacity(0.25);
-        edge_actor_->SetVisibility(!isolated);
+        edge_actor_->SetVisibility(show_edges);
         break;
     case MeshRenderStyle::WireframeInternal:
         solid_actor_->SetVisibility(true);
@@ -265,7 +267,7 @@ void MeshActor::applyStyle()
         face_actor_->SetVisibility(true);
         face_actor_->GetProperty()->SetRepresentationToWireframe();
         face_actor_->GetProperty()->SetOpacity(1.0);
-        edge_actor_->SetVisibility(!isolated);
+        edge_actor_->SetVisibility(show_edges);
         break;
     case MeshRenderStyle::WireframeSurface:
         solid_actor_->SetVisibility(true);
@@ -297,6 +299,8 @@ void MeshActor::cancelActiveAttribute()
 
 void MeshActor::setRenderStrategy(std::unique_ptr<IAttributeRenderStrategy> strategy)
 {
+    glyph3D_mapper_->RemoveAllInputConnections(0);
+    glyph3D_actor_->VisibilityOff();
     render_strategy_ = std::move(strategy);
 }
 

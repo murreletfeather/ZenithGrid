@@ -160,6 +160,11 @@ QVariantMap QModelQuery::getMeshSummary(Index component_id) const
     return m;
 }
 
+session::MeshCellTypeCounts QModelQuery::getMeshCellTypeCounts(Index component_id) const
+{
+    return m_query->meshCellTypeCounts(component_id);
+}
+
 QVariantMap QModelQuery::getGeometrySummary(Index component_id) const
 {
     QVariantMap m;

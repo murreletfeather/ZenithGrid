@@ -25,8 +25,13 @@
 namespace {
 std::array<vtkIdType, 2> _find_selected_edge(vtkHardwarePicker& picker, vtkCell& picked_cell, vtkPolyData& pickedPoly)
 {
-    if (picked_cell.GetCellType() == VTK_LINE)
-        return { picked_cell.GetPointId(0), picked_cell.GetPointId(1) };
+    if (picked_cell.GetCellType() == VTK_LINE) {
+        // 体类型过滤会压缩线框点号，须先还原组件端点才能查到同一条边。
+        const auto p0 = picked_cell.GetPointId(0);
+        const auto p1 = picked_cell.GetPointId(1);
+        auto* point_ids = vtkIdTypeArray::SafeDownCast(pickedPoly.GetPointData()->GetArray("vtkOriginalPointIds"));
+        return point_ids ? std::array { point_ids->GetValue(p0), point_ids->GetValue(p1) } : std::array { p0, p1 };
+    }
 
     double pPos[3] { };
     picker.GetPCoords(pPos);
