@@ -7,8 +7,8 @@
  * - 二进制：80 字节头 + uint32 三角形数 + 每三角形 50 字节
  *   （法向 3×float32 + 顶点 3×3×float32 + uint16 属性计数，均小端）。
  *
- * 读取后按坐标精确匹配焊接重复顶点，组装为共享顶点的三角形面网格；
- * 写出仅支持 ASCII（法向按顶点几何重算，退化面写 0）。
+ * ASCII 每个非空 solid 对应一个组件，顶点只在组件内按坐标精确焊接；
+ * 二进制仍读为单组件。写出仅支持 ASCII（法向按顶点几何重算，退化面写 0）。
  */
 #include "StlModelHandler.h"
 #include "Core.h"
@@ -27,9 +27,11 @@
 #include <cstring>
 #include <fstream>
 #include <iomanip>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -73,15 +75,33 @@ void weldTriangle(const std::array<double, 3>* corners,
     mesh.face_vertices_offset_.push_back(static_cast<Index>(mesh.face_vertices_.size()));
 }
 
-//! @brief 解析 ASCII STL：关键字驱动收集 facet 的 3 个 vertex，非法记录整体失败
-bool readAscii(std::istream& input, MeshData& mesh)
+//! @brief 组件按块的顺序创建，空名称使用序号；同名不表示同一组件。
+void appendComponent(ComponentDatas& components, std::unique_ptr<MeshData> mesh, const std::string& name)
 {
-    mesh.init();
+    auto component = std::make_unique<ComponentData>();
+    component->name = name.empty() ? "Comp_" + std::to_string(components.size()) : name;
+    mesh->vertex_count_ = static_cast<Index>(mesh->vertex_positions_.size());
+    component->mesh = std::move(mesh);
+    components.push_back(std::move(component));
+}
 
+//! @brief 解析 ASCII STL：关键字驱动收集 facet 的 3 个 vertex，非法记录整体失败
+bool readAscii(std::istream& input, ComponentDatas& components)
+{
+    std::string solid_name;
+    std::unique_ptr<MeshData> mesh;
     std::unordered_map<std::array<double, 3>, Index, PointHash> vertex_ids;
-    Index facet_count = 0;
     std::array<std::array<double, 3>, kTriangleCornerCount> corners {};
     size_t corner_seen = 0;
+
+    // 仅在收到有效面时分配网格，忽略空块。不同 solid 即使共点也必须独立编号。
+    const auto finish_solid = [&] {
+        if (mesh) {
+            appendComponent(components, std::move(mesh), solid_name);
+            vertex_ids.clear();
+        }
+        solid_name.clear();
+    };
 
     std::string raw;
     while (std::getline(input, raw)) {
@@ -93,7 +113,17 @@ bool readAscii(std::istream& input, MeshData& mesh)
         std::istringstream record(line);
         std::string keyword;
         record >> keyword;
-        if (keyword == "vertex") {
+        if (keyword == "solid" || keyword == "endsolid") {
+            if (corner_seen != 0) {
+                spdlog::error("StlModelHandler: incomplete facet at solid boundary");
+                return false;
+            }
+            finish_solid();
+            if (keyword == "solid") {
+                std::getline(record, solid_name);
+                solid_name = trimLine(solid_name);
+            }
+        } else if (keyword == "vertex") {
             if (corner_seen >= kTriangleCornerCount) {
                 spdlog::error("StlModelHandler: facet has more than {} vertices", kTriangleCornerCount);
                 return false;
@@ -109,11 +139,14 @@ bool readAscii(std::istream& input, MeshData& mesh)
                     corner_seen, kTriangleCornerCount);
                 return false;
             }
-            weldTriangle(corners.data(), vertex_ids, mesh);
-            ++facet_count;
+            if (!mesh) {
+                mesh = std::make_unique<MeshData>();
+                mesh->init();
+            }
+            weldTriangle(corners.data(), vertex_ids, *mesh);
             corner_seen = 0;
         } else if (keyword == "facet" || keyword == "outer" || keyword == "loop"
-            || keyword == "endloop" || keyword == "solid" || keyword == "endsolid") {
+            || keyword == "endloop") {
             // 结构关键字不携带建模数据：facet 的法向字段写出侧重算，读入忽略
             continue;
         } else {
@@ -125,14 +158,14 @@ bool readAscii(std::istream& input, MeshData& mesh)
         spdlog::error("StlModelHandler: truncated facet at end of file");
         return false;
     }
-    if (facet_count == 0) {
+    // 兼容没有 solid 包装或末尾省略 endsolid 的旧文件。
+    finish_solid();
+    if (components.empty()) {
         spdlog::error("StlModelHandler: no facet record found");
         return false;
     }
 
-    mesh.vertex_count_ = static_cast<Index>(mesh.vertex_positions_.size());
-    spdlog::info("StlModelHandler: read {} facets, {} welded vertices",
-        facet_count, mesh.vertex_count_);
+    spdlog::info("StlModelHandler: read {} non-empty solid(s)", components.size());
     return true;
 }
 
@@ -170,9 +203,8 @@ bool readBinary(const std::vector<uint8_t>& bytes, MeshData& mesh)
         return false;
     }
 
-    mesh.vertex_count_ = static_cast<Index>(mesh.vertex_positions_.size());
     spdlog::info("StlModelHandler: read {} facets, {} welded vertices (binary)",
-        facet_count, mesh.vertex_count_);
+        facet_count, mesh.vertex_positions_.size());
     return true;
 }
 
@@ -187,71 +219,23 @@ bool detectBinaryLayout(const std::vector<uint8_t>& bytes)
     return kBinaryHeaderSize + static_cast<size_t>(facet_count) * kBinaryFacetSize == bytes.size();
 }
 
-/**
- * @brief 把一个组件的三角形面网格追加到 merged，多组件导出时按点偏移拼成一个网格
- *
- * MeshData 自包含、连通性存组件内局部点索引，追加时统一加 vertex_offset。
- * STL 只承载三角形面，非三角形面与越界脏面告警后跳过。
- * @param vertex_offset 入参为当前文件内点偏移，出参累加本组件的点数
- */
-bool appendComponentMesh(const ComponentData& component, MeshData& merged, Index& vertex_offset)
+//! @brief STL 面必须恰好引用本组件内的 3 个点，非法或非三角形面整面跳过。
+bool getTriangleCorners(const MeshData& mesh, size_t face, std::array<Index, kTriangleCornerCount>& corners)
 {
-    const MeshData* source = component.mesh.get();
-    if (!source) {
+    const Index begin = mesh.face_vertices_offset_[face];
+    const Index end = mesh.face_vertices_offset_[face + 1];
+    if (begin < 0 || end < begin || static_cast<size_t>(end) > mesh.face_vertices_.size()
+        || end - begin != static_cast<Index>(kTriangleCornerCount)) {
         return false;
     }
 
-    const Index point_count = static_cast<Index>(source->vertex_positions_.size());
-    if (point_count <= 0) {
-        spdlog::warn("StlModelHandler: component {} has no vertices, skip", component.id);
-        return false;
-    }
-
-    merged.vertex_positions_.insert(merged.vertex_positions_.end(),
-        source->vertex_positions_.begin(), source->vertex_positions_.end());
-
-    Index skipped_faces = 0;
-    if (source->face_vertices_offset_.size() >= 2) {
-        const Index face_count = static_cast<Index>(source->face_vertices_offset_.size() - 1);
-        const Index corner_count = static_cast<Index>(source->face_vertices_.size());
-
-        for (Index f = 0; f < face_count; ++f) {
-            const Index begin = source->face_vertices_offset_[static_cast<size_t>(f)];
-            const Index end = source->face_vertices_offset_[static_cast<size_t>(f) + 1];
-            // STL 只承载三角形：非三角形与越界脏面整面跳过，不带入导出结果
-            if (begin < 0 || end < begin || end > corner_count
-                || end - begin != static_cast<Index>(kTriangleCornerCount)) {
-                ++skipped_faces;
-                continue;
-            }
-
-            bool face_ok = true;
-            std::array<Index, kTriangleCornerCount> local_corners {};
-            for (size_t c = 0; c < kTriangleCornerCount; ++c) {
-                const Index point_id = source->face_vertices_[static_cast<size_t>(begin + static_cast<Index>(c))];
-                if (point_id < 0 || point_id >= point_count) {
-                    face_ok = false;
-                    break;
-                }
-                local_corners[c] = vertex_offset + point_id;
-            }
-            if (!face_ok) {
-                ++skipped_faces;
-                continue;
-            }
-
-            merged.face_vertices_.insert(merged.face_vertices_.end(),
-                local_corners.begin(), local_corners.end());
-            merged.face_vertices_offset_.push_back(static_cast<Index>(merged.face_vertices_.size()));
+    for (size_t c = 0; c < kTriangleCornerCount; ++c) {
+        const Index point_id = mesh.face_vertices_[static_cast<size_t>(begin) + c];
+        if (point_id < 0 || static_cast<size_t>(point_id) >= mesh.vertex_positions_.size()) {
+            return false;
         }
+        corners[c] = point_id;
     }
-
-    if (skipped_faces > 0) {
-        spdlog::warn("StlModelHandler: component {} has {} non-triangle/dirty face(s), skip",
-            component.id, skipped_faces);
-    }
-
-    vertex_offset += point_count;
     return true;
 }
 
@@ -272,26 +256,41 @@ std::array<double, 3> faceNormal(const MeshData& mesh, const std::array<Index, 3
     return { n[0] / length, n[1] / length, n[2] / length };
 }
 
-//! @brief 写出 ASCII STL：solid 名固定，facet 法向按顶点几何重算
-bool writeAsciiStl(const std::filesystem::path& path, const MeshData& mesh)
+//! @brief 按组件直接输出三角面，无需拼接网格或改变点编号。
+bool writeAsciiSolid(std::ofstream& output, const std::filesystem::path& path, const ComponentData& component, size_t solid_index)
 {
-    std::ofstream output(path, std::ios::binary | std::ios::trunc);
-    if (!output) {
-        spdlog::error("StlModelHandler: failed to open file '{}' for writing", core::pathUtf8(path));
-        return false;
+    const MeshData& mesh = *component.mesh;
+    // 名称是 solid 行的剩余部分，不能让换行等控制字符引入额外的记录。
+    std::string name = component.name;
+    for (char& ch : name) {
+        if (ch == '\r' || ch == '\n' || ch == '\0') {
+            ch = ' ';
+        }
+    }
+    name = trimLine(name);
+    if (name.empty()) {
+        name = "Comp_" + std::to_string(solid_index);
     }
 
-    // 17 位有效数字保证 double 往返无损
-    output << std::setprecision(17);
-    output << "solid PreCess\n";
-
-    const Index face_count = static_cast<Index>(mesh.face_vertices_offset_.size() - 1);
-    for (Index f = 0; f < face_count; ++f) {
-        const Index begin = mesh.face_vertices_offset_[static_cast<size_t>(f)];
+    bool started = false;
+    size_t skipped_faces = 0;
+    for (size_t f = 0; f + 1 < mesh.face_vertices_offset_.size(); ++f) {
         std::array<Index, kTriangleCornerCount> corners {};
-        for (size_t c = 0; c < kTriangleCornerCount; ++c) {
-            corners[c] = mesh.face_vertices_[static_cast<size_t>(begin + static_cast<Index>(c))];
+        if (!getTriangleCorners(mesh, f, corners)) {
+            ++skipped_faces;
+            continue;
         }
+
+        // 第一个合法三角形才打开目标，避免空导出覆盖已有文件或生成空 solid。
+        if (!started) {
+            if (!output.is_open()) {
+                output.open(path, std::ios::binary | std::ios::trunc);
+                output << std::setprecision(17);
+            }
+            output << "solid " << name << '\n';
+            started = true;
+        }
+
         const std::array<double, 3> normal = faceNormal(mesh, corners);
         output << "  facet normal " << normal[0] << ' ' << normal[1] << ' ' << normal[2] << '\n';
         output << "    outer loop\n";
@@ -302,17 +301,14 @@ bool writeAsciiStl(const std::filesystem::path& path, const MeshData& mesh)
         output << "    endloop\n";
         output << "  endfacet\n";
     }
-    output << "endsolid PreCess\n";
-
-    output.flush();
-    if (!output) {
-        spdlog::error("StlModelHandler: failed to write file '{}'", core::pathUtf8(path));
-        return false;
+    if (started) {
+        output << "endsolid " << name << '\n';
     }
-
-    spdlog::info("StlModelHandler: wrote STL file '{}' ({} vertices, {} facets)",
-        core::pathUtf8(path), mesh.vertex_positions_.size(), face_count);
-    return true;
+    if (skipped_faces > 0) {
+        spdlog::warn("StlModelHandler: component {} has {} non-triangle/dirty face(s), skip",
+            component.id, skipped_faces);
+    }
+    return started;
 }
 
 } // namespace
@@ -321,9 +317,7 @@ namespace systems::io {
 
 std::optional<ComponentDatas> StlModelHandler::readComponents(const fs::path& path)
 {
-    // STL 只承载点与三角形面，读入结果是一个网格组件
-    auto mesh = std::make_unique<MeshData>();
-
+    ComponentDatas components;
     try {
         // 二进制读入整个文件：ASCII/二进制两种布局共用一份字节流
         std::ifstream input(path, std::ios::binary);
@@ -336,17 +330,17 @@ std::optional<ComponentDatas> StlModelHandler::readComponents(const fs::path& pa
 
         // 先按二进制布局探测（大小与声明数自洽）；不满足再按 ASCII 解析，
         // 兼容部分二进制文件以 "solid" 开头的头部
-        bool ok = false;
         if (detectBinaryLayout(bytes)) {
-            ok = readBinary(bytes, *mesh);
+            auto mesh = std::make_unique<MeshData>();
+            if (!readBinary(bytes, *mesh)) {
+                return std::nullopt;
+            }
+            appendComponent(components, std::move(mesh), {});
         } else {
-            std::istringstream text;
-            text.str(std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
-            ok = readAscii(text, *mesh);
-        }
-        if (!ok) {
-            spdlog::error("StlModelHandler: failed to read STL file: {}", core::pathUtf8(path));
-            return std::nullopt;
+            std::istringstream text(std::string(bytes.begin(), bytes.end()));
+            if (!readAscii(text, components)) {
+                return std::nullopt;
+            }
         }
     } catch (const std::exception& e) {
         // 整文件字节流拷贝与 ASCII 解析可能触发的 std::length_error / std::bad_alloc
@@ -354,14 +348,6 @@ std::optional<ComponentDatas> StlModelHandler::readComponents(const fs::path& pa
         spdlog::error("StlModelHandler: exception reading '{}': {}", core::pathUtf8(path), e.what());
         return std::nullopt;
     }
-
-    auto component = std::make_unique<ComponentData>();
-    component->id = -1; // 组件 id 由模型层入池时分配
-    component->name = "Comp_0"; // STL 无分组概念，整个文件作为一个组件
-    component->mesh = std::move(mesh);
-
-    ComponentDatas components;
-    components.push_back(std::move(component));
 
     return components;
 }
@@ -375,38 +361,28 @@ void StlModelHandler::writeComponents(const ModelLayer& mgr,
         return;
     }
 
-    MeshData merged;
-    merged.init();
-
-    Index vertex_offset = 0;
-    int merged_count = 0;
+    std::ofstream output;
+    output.exceptions(std::ios::failbit | std::ios::badbit);
+    size_t solid_count = 0;
     for (Index cid : component_ids) {
         const ComponentData* component = mgr.findComponent(cid);
-        if (!component) {
-            spdlog::warn("StlModelHandler: component {} not found, skip", cid);
-            continue;
-        }
-        if (!component->mesh) {
-            spdlog::warn("StlModelHandler: component {} has no mesh, skip", cid);
+        if (!component || !component->mesh) {
+            spdlog::warn("StlModelHandler: component {} unavailable or has no mesh, skip", cid);
             continue;
         }
 
-        if (appendComponentMesh(*component, merged, vertex_offset)) {
-            ++merged_count;
+        if (writeAsciiSolid(output, path, *component, solid_count)) {
+            ++solid_count;
         }
     }
 
-    if (merged_count == 0 || merged.face_vertices_offset_.size() < 2) {
+    if (solid_count == 0) {
         spdlog::error("StlModelHandler: no triangle mesh component to export");
         return;
     }
 
-    merged.vertex_count_ = static_cast<Index>(merged.vertex_positions_.size());
-    if (writeAsciiStl(path, merged)) {
-        spdlog::info("StlModelHandler: wrote STL file: {} (components_merged={})", core::pathUtf8(path), merged_count);
-    } else {
-        spdlog::error("StlModelHandler: failed to write STL file: {}", core::pathUtf8(path));
-    }
+    output.close();
+    spdlog::info("StlModelHandler: wrote STL file '{}' ({} solids)", core::pathUtf8(path), solid_count);
 }
 
 }
