@@ -26,12 +26,14 @@ class HttpTransport:
             else:
                 self._socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             self._socket.bind((_LOOPBACK, port))
-            authority = f"{_LOOPBACK}:{self._socket.getsockname()[1]}"
-            self.url = f"http://{authority}/mcp"
+            bound_port = self._socket.getsockname()[1]
+            authorities = [f"{host}:{bound_port}" for host in (_LOOPBACK, "localhost", "[::1]")]
+            self.url = f"http://{authorities[0]}/mcp"
             endpoint = mcp.streamable_http_app(
                 json_response=True, stateless_http=True, max_request_body_size=32 * 1024,
                 transport_security=TransportSecuritySettings(
-                    allowed_hosts=[authority], allowed_origins=[f"http://{authority}"],
+                    allowed_hosts=authorities,
+                    allowed_origins=[f"http://{authority}" for authority in authorities],
                 ),
             )
 

@@ -21,7 +21,9 @@
 
 ## 连接
 
-先启动 ZenithGrid，再启动 MCP 客户端。默认地址为 `http://127.0.0.1:8765/mcp`，仅监听回环地址。打开「视图 → Python 控制台」，执行以下命令查看当前 URL 和 `Authorization` 请求头。
+ZenithGrid 在主窗口显示后延迟启动 MCP，服务就绪后再连接客户端。默认地址为 `http://127.0.0.1:8765/mcp`，也可用 `http://localhost:8765/mcp`。服务仅监听 IPv4 回环地址，若客户端只尝试 IPv6，请使用 `127.0.0.1`。
+
+打开「视图 → Python 控制台」，执行以下命令查看当前 URL 和 `Authorization` 请求头。
 
 ```python
 import zenithgrid_mcp; print(zenithgrid_mcp.connection_info())

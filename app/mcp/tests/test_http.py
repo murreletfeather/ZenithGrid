@@ -9,6 +9,7 @@ from threading import get_ident
 import time
 from types import ModuleType, SimpleNamespace
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(sys.argv[1]).resolve()))
@@ -93,6 +94,13 @@ def invoke_client():
                 raise
             time.sleep(0.05)
     assert post("ping", headers={"Origin": "http://example.invalid"})[0] == 403
+    port = urlsplit(url).port
+    for host in ("127.0.0.1", "localhost", "[::1]"):
+        authority = f"{host}:{port}"
+        assert post("ping", headers={"Host": authority, "Origin": f"http://{authority}"})[0] == 200
+    assert post("ping", headers={"Host": f"example.invalid:{port}"})[0] == 421
+    assert post("ping", headers={"Host": "localhost:1"})[0] == 421
+    assert post("ping", headers={"Origin": "http://localhost:1"})[0] == 403
     status, initialized = post("initialize", {
         "protocolVersion": "2025-11-25", "capabilities": {},
         "clientInfo": {"name": "test", "version": "1"},
