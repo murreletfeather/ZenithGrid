@@ -9,7 +9,7 @@
 
 ## 线程与生命周期
 
-- **Python 与 GUI 线程绑定**：所有 Python 入口须在 GUI 线程调用，渲染线程不得触碰 Python。
+- **线程归属分两层**：`python::Runtime` API、绑定的会话对象与 `precess.app` 定时器表只在宿主（GUI）线程触碰，渲染线程不得触碰 Python；纯 Python 后台线程可以运行（初始化完成后 `idle_gil` 在宿主空闲期释放 GIL，各 Python 入口按作用域获取），前提是不触碰上述对象，且在解释器终结前完全退出。
 - 解释器懒初始化（控制台首次使用时启动）。
 - 活会话以引用策略注入 `precess.current`（Python 不持有所有权），故宿主析构必须先终结解释器、再析构会话。
 - 同时含 Qt 头与 Python/pybind11 头的编译单元，须取消并随后还原 Qt 的 `slots/signals/emit` 宏（否则破坏 CPython `PyType_Spec::slots`）。

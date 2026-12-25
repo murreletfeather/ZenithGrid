@@ -104,6 +104,7 @@ if(_precess_real)
         # Python 3.8 起扩展模块的依赖 DLL 不再经 PATH 解析，须经脚本侧
         # os.add_dll_directory 注册：DLL 目录清单经 PRECESS_DLL_DIRS 传递
         set_tests_properties(precess_python_smoke PROPERTIES
+            TIMEOUT 60
             ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:precess_bindings>"
             ENVIRONMENT_MODIFICATION "$<LIST:TRANSFORM,$<TARGET_RUNTIME_DLL_DIRS:precess_bindings>,PREPEND,PATH=path_list_prepend:>;$<LIST:TRANSFORM,$<TARGET_RUNTIME_DLL_DIRS:precess_bindings>,PREPEND,PRECESS_DLL_DIRS=path_list_append:>")
         # C++ 嵌入测试：验证宿主初始化、控制台执行与活会话调用（依赖真实

@@ -2,6 +2,7 @@
 # 经 ctest 运行（precess_python_smoke），--plugins 传入构建树插件目录。
 import argparse
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -52,7 +53,7 @@ if plugins_dir.is_dir():
     assert "请选择" in session.call(importer, [])
 
     # 几何功能返回状态文字；创建的组件身份由会话查询取得。
-    def created_component_id(operation):
+    def created_component_id(operation, query=query):
         before_ids = {component_id for model in query.list_models()
                       for component_id in query.component_ids(model.model_id)}
         result = operation()
@@ -245,35 +246,23 @@ if plugins_dir.is_dir():
     assert session.current_job is None
 
     # —— 异步宿主：任务占坑后停在 Running，收尾回调须由脚本泵送回所属线程 ——
+    def prepare_extrusion(dispatcher):
+        host = precess.Session(dispatcher)
+        host.load_static_plugins()
+        host.load_plugins_from_directory(str(plugins_dir))
+        # CreateBox 同步新建 Model，异步宿主下同样不留任务。
+        assert host.set_parameter("CreateBox", 6, 2)
+        box_id = created_component_id(lambda: host.invoke("CreateBox"), host.query)
+        assert host.current_job is None
+        face_ids = [host.query.resolve_geometry_face_local_id(box_id, local_id)
+                    for local_id in range(1, 7)]
+        assert all(face_id is not None for face_id in face_ids), face_ids
+        section = precess.Selection([face_ids[0]], "GeometryFace", box_id)
+        assert host.set_parameter("ExtrudeFace", 0, section)
+        return host, box_id
+
     dispatched = []
-    async_session = precess.Session(dispatched.append)
-    async_session.load_static_plugins()
-    async_session.load_plugins_from_directory(str(plugins_dir))
-    async_query = async_session.query
-
-    def async_created_component_id(operation):
-        before_ids = {component_id for model in async_query.list_models()
-                      for component_id in async_query.component_ids(model.model_id)}
-        result = operation()
-        assert isinstance(result, str), result
-        after_ids = {component_id for model in async_query.list_models()
-                     for component_id in async_query.component_ids(model.model_id)}
-        new_ids = after_ids - before_ids
-        assert len(new_ids) == 1, (result, new_ids)
-        return new_ids.pop()
-
-    # CreateBox 同步写模型，异步宿主下同样不留任务
-    # 异步会话独立持有参数默认值：写入目标设为新建 Model（下标 6 的选项下标 2）
-    assert async_session.set_parameter("CreateBox", 6, 2)
-    async_box_id = async_created_component_id(lambda: async_session.invoke("CreateBox"))
-    assert async_session.current_job is None
-    async_face_ids = [async_query.resolve_geometry_face_local_id(async_box_id, local_id)
-                      for local_id in range(1, 7)]
-    assert all(face_id is not None for face_id in async_face_ids), async_face_ids
-
-    async_section = precess.Selection(ids=[async_face_ids[0]], type="GeometryFace",
-                                      component_id=async_box_id)
-    assert async_session.set_parameter("ExtrudeFace", 0, async_section)
+    async_session, async_box_id = prepare_extrusion(dispatched.append)
     # 任务未到终态时 handler 只回文字，任务身份经 current_job 读取
     assert async_session.invoke("ExtrudeFace") == "正在计算拉伸…"
     running_job = async_session.current_job
@@ -301,10 +290,35 @@ if plugins_dir.is_dir():
     assert running_job.terminal is True, running_job
     assert running_job.error == "", running_job.error
     assert async_session.current_job is None
-    cancelled_summary = async_query.geometry_summary(async_box_id)
+    cancelled_summary = async_session.query.geometry_summary(async_box_id)
     assert cancelled_summary.solid_count == 1 and cancelled_summary.face_count == 6, cancelled_summary
 
     async_session.teardown()
+
+    # dispatcher 等待 stop 发出取消信号，宿主 join 时必须允许 worker 重新获取 GIL。
+    def check_shutdown(explicit):
+        ready = threading.Event()
+        entered = threading.Event()
+
+        def dispatch(callback):
+            ready.wait()
+            entered.set()
+            while not job.cancellation_requested:
+                time.sleep(0.001)
+
+        host, _ = prepare_extrusion(dispatch)
+        host.invoke("ExtrudeFace")
+        job = host.current_job
+        ready.set()
+        assert entered.wait(5)
+        if explicit:
+            host.teardown()
+        else:
+            del host
+        assert job.state == "Cancelled", job
+
+    check_shutdown(True)
+    check_shutdown(False)
 
     print("plugin e2e ok")
 else:

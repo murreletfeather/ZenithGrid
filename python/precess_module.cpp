@@ -433,7 +433,8 @@ PYBIND11_MODULE(precess, m)
                 + "', component_id=" + std::to_string(s.component_id) + ")"; });
 
     // —— 会话 ——
-    py::class_<Session>(m, "Session")
+    // teardown 和析构都会等待 worker 退出；worker 投递 Python 回调时需要 GIL。
+    py::class_<Session>(m, "Session", py::release_gil_before_calling_cpp_dtor())
         .def(py::init<>())
         // 异步宿主：dispatcher 把执行器的收尾回调投递回所属线程（构造线程）
         .def(py::init([](std::function<void(std::function<void()>)> dispatcher) {
@@ -460,7 +461,7 @@ PYBIND11_MODULE(precess, m)
         .def("remove_component", &Session::removeComponent)
         .def("remove_mesh", &Session::removeMesh)
         .def("remove_geometry", &Session::removeGeometry)
-        .def("teardown", &Session::teardown)
+        .def("teardown", &Session::teardown, py::call_guard<py::gil_scoped_release>())
         // 功能调用：invoke 是操作边界（undo 自动记录 + 通知 flush）
         .def("feature_names", [](Session& s) {
             std::vector<std::string> names;
