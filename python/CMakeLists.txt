@@ -96,6 +96,13 @@ if(_precess_real)
                 "$<TARGET_FILE:Python3::Python>"
                 "${CMAKE_BINARY_DIR}"
         )
+        # abi3 扩展（如 MCP SDK 的加密依赖）通过稳定 ABI 转发 DLL 找到同一解释器。
+        if(EXISTS "${PRECESS_PYTHON_HOME_DIR}/python3.dll")
+            configure_file("${PRECESS_PYTHON_HOME_DIR}/python3.dll"
+                "${CMAKE_BINARY_DIR}/python3.dll" COPYONLY)
+            install(FILES "${PRECESS_PYTHON_HOME_DIR}/python3.dll"
+                DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT ${MYNAME})
+        endif()
     endif()
 
     if (BUILD_TESTING)

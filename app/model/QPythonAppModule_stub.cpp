@@ -12,6 +12,10 @@ namespace python::app {
 
 void registerAppModule(QObject* /*owner*/) { }
 
+void startMcp(std::function<bool()>, std::function<void()>) { }
+
+void stopMcp() { }
+
 void shutdownAppModule() { }
 
 }

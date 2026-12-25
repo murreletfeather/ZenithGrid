@@ -26,7 +26,7 @@ public:
 
 private:
     bool initialize();
-    void installKeyEventForwarder();
+    void initializeModelServices();
     void failStartup(const QString& message);
 
 #ifndef __EMSCRIPTEN__

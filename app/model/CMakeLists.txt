@@ -54,6 +54,32 @@ qt_add_library(pythonApp STATIC
 if(TARGET precess_bindings)
     target_sources(pythonApp PRIVATE QPythonAppModule.cpp)
     target_link_libraries(pythonApp PRIVATE pybind11::embed)
+    set(mcp_package_dir "${CMAKE_CURRENT_SOURCE_DIR}/../mcp/zenithgrid_mcp")
+    file(GLOB_RECURSE mcp_modules CONFIGURE_DEPENDS RELATIVE "${mcp_package_dir}" "${mcp_package_dir}/*.py")
+    foreach(module IN LISTS mcp_modules)
+        configure_file("${mcp_package_dir}/${module}"
+            "${CMAKE_BINARY_DIR}/python/zenithgrid_mcp/${module}" COPYONLY)
+    endforeach()
+    # 移除旧版 CMake 在构建树生成的单模块副本。
+    file(REMOVE "${CMAKE_BINARY_DIR}/python/zenithgrid_mcp.py")
+    install(DIRECTORY "${mcp_package_dir}"
+        DESTINATION "${CMAKE_INSTALL_BINDIR}/python" COMPONENT ${MYNAME}
+        FILES_MATCHING PATTERN "*.py")
+    install(DIRECTORY "${CMAKE_BINARY_DIR}/python/zenithgrid_mcp_deps"
+        DESTINATION "${CMAKE_INSTALL_BINDIR}/python" COMPONENT ${MYNAME}
+        OPTIONAL PATTERN "__pycache__" EXCLUDE PATTERN "bin" EXCLUDE)
+    if(BUILD_TESTING)
+        add_test(NAME zenithgrid_mcp_gui_dispatch
+            COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/../mcp/tests/test_gui_dispatch.py"
+                "${CMAKE_BINARY_DIR}/python")
+        set_tests_properties(zenithgrid_mcp_gui_dispatch PROPERTIES TIMEOUT 20)
+        if(EXISTS "${CMAKE_BINARY_DIR}/python/zenithgrid_mcp_deps/mcp")
+            add_test(NAME zenithgrid_python_mcp
+                COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/../mcp/tests/test_http.py"
+                    "${CMAKE_BINARY_DIR}/python")
+            set_tests_properties(zenithgrid_python_mcp PROPERTIES TIMEOUT 20)
+        endif()
+    endif()
 else()
     target_sources(pythonApp PRIVATE QPythonAppModule_stub.cpp)
 endif()

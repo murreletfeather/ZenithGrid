@@ -1,6 +1,8 @@
 #ifndef Q_PYTHON_APP_MODULE_H
 #define Q_PYTHON_APP_MODULE_H
 
+#include <functional>
+
 class QObject;
 
 /**
@@ -18,6 +20,12 @@ namespace python::app {
  * @param owner 定时器 parent 与 GUI 线程归属（QPythonRuntime）
  */
 void registerAppModule(QObject* owner);
+
+//! @brief 在 GUI 线程为 Python 服务提供模型占用检查和首个模型展示回调。
+void startMcp(std::function<bool()> is_model_busy, std::function<void()> first_model_created);
+
+//! @brief 在解释器回收前关停已启动的 Python 服务。
+void stopMcp();
 
 /**
  * @brief 关停定时器表：停掉全部定时器并释放脚本回调，须在解释器终结前调用
