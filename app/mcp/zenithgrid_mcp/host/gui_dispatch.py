@@ -8,6 +8,10 @@ from threading import Lock
 from precess import app as host
 
 
+_MIN_DELAY_MS = 20
+_MAX_DELAY_MS = 200
+
+
 class ToolRejected(Exception):
     """可直接反馈给客户端的预期执行拒绝。"""
 
@@ -19,10 +23,11 @@ class GuiRequests:
         self._queue = Queue(maxsize=16)
         self._lock = Lock()
         self._closed = False
+        self._delay_ms = _MIN_DELAY_MS
         self._timer = None
 
     def start(self):
-        self._timer = host.call_later(20, self._dispatch)
+        self._timer = host.call_later(self._delay_ms, self._dispatch)
 
     async def submit(self, operation, *args):
         result = Future()
@@ -48,15 +53,19 @@ class GuiRequests:
     def _dispatch(self):
         self._timer = None
         try:
-            try:
-                result, operation, args = self._queue.get_nowait()
-            except Empty:
-                return
-            if result.set_running_or_notify_cancel():
+            # 只处理本轮开始时的积压，持续入队也能让出 GUI 线程。
+            pending = self._queue.qsize()
+            self._delay_ms = _MIN_DELAY_MS if pending else min(self._delay_ms * 2, _MAX_DELAY_MS)
+            for _ in range(pending):
                 try:
-                    result.set_result(operation(*args))
-                except Exception as error:
-                    result.set_exception(error)
+                    result, operation, args = self._queue.get_nowait()
+                except Empty:
+                    break
+                if result.set_running_or_notify_cancel():
+                    try:
+                        result.set_result(operation(*args))
+                    except Exception as error:
+                        result.set_exception(error)
         finally:
             if not self._closed:
                 self.start()

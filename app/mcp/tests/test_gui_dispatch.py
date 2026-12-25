@@ -23,9 +23,24 @@ class GuiDispatchTest(unittest.IsolatedAsyncioTestCase):
         self.requests.start()
         self.addCleanup(self.requests.close)
 
-    def schedule(self, _delay, callback):
+    def schedule(self, delay, callback):
+        self.delay = delay
         self.callbacks[1] = callback
         return 1
+
+    async def test_idle_backoff_and_batch_dispatch(self):
+        self.assertEqual(self.delay, 20)
+        for delay in (40, 80, 160, 200, 200):
+            self.callbacks.pop(1)()
+            self.assertEqual(self.delay, delay)
+
+        executed = []
+        tasks = [asyncio.create_task(self.requests.submit(executed.append, i)) for i in range(3)]
+        await asyncio.sleep(0)
+        self.callbacks.pop(1)()
+        self.assertEqual(executed, [0, 1, 2])
+        self.assertEqual(self.delay, 20)
+        await asyncio.gather(*tasks)
 
     async def test_cancelled_request_is_not_executed(self):
         executed = []
