@@ -116,7 +116,7 @@ struct FeatureContext {
     //! @brief 已有自持输入时，可直接提供计算和回写回调，默认显示忙碌遮罩。
     template <typename Compute, typename Write>
         requires std::is_invocable_v<Compute&, systems::job::ProgressFn>
-        && !std::is_void_v<std::invoke_result_t<Compute&, systems::job::ProgressFn>>
+        && (!std::is_void_v<std::invoke_result_t<Compute&, systems::job::ProgressFn>>)
         && std::is_invocable_v<Write&, ComponentOperator&,
             std::decay_t<std::invoke_result_t<Compute&, systems::job::ProgressFn>>&, systems::job::ProgressFn>
     std::shared_ptr<systems::job::Job> runWritebackJob(

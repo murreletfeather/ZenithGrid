@@ -7,8 +7,7 @@
  * app 专属可 import 子模块 precess.app，本机函数以任意 C++ 签名经 pybind11
  * 类型转换器暴露，脚本回调以 py::function 登记入定时器表。定时策略（QTimer
  * 单发定时器表）、回调唤起与生命周期全由本文件管理：回调约定在 GUI 主线程
- * 执行（解释器 GIL 归初始化线程，acquire 为无操作配对），异常全量格式化记
- * 日志消化；关停须先于解释器终结（py::object 先释放）。
+ * 执行，异常全量格式化记日志消化；关停须先于解释器终结（py::object 先释放）。
  *
  * Qt 与 pybind11 头同编译单元：Qt 的 slots/signals/emit 关键字宏会破坏 CPython
  * 的 PyType_Spec::slots 等声明，include 前取消、后还原（AGENTS.md §10）。
@@ -122,7 +121,7 @@ namespace {
             const auto it = entries.find(id);
             if (it == entries.end())
                 return;
-            // GIL 归初始化线程（GUI 主线程）所有，此处 acquire 为无操作配对；
+            // 空闲期 GIL 可能由辅助线程持有，此处 acquire 真实获取；
             // py::object 的搬运与析构均须持 GIL，故守卫先于回调取出
             py::gil_scoped_acquire gil;
             py::object callback = std::move(it->second.callback);

@@ -38,13 +38,21 @@ enum class MeshRenderStyle {
     Hidden
 };
 
+/**
+ * @brief 视口选择模式：决定拾取与高亮作用于网格、几何还是组件
+ *
+ * @note 声明顺序即契约：SelectManager 用区间比较区分网格模式与几何模式，
+ *       增删成员须同步区间边界。
+ * @note 成员与 ElementEnum::Type（core/Selection.h）重复且顺序相反，只能按名字互转。
+ *
+ * @todo 统一到 ElementEnum::Type，只保留一个 None。
+ */
 enum class SelectMode {
     None,
     Vertex,
     Face,
     Edge,
     Solid,
-    Block,
     GeometryVertex,
     GeometryEdge,
     GeometryFace,

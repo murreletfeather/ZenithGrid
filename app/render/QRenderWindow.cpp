@@ -827,6 +827,7 @@ QSelection* QRenderWindow::selectedIDs()
     if (!selection_snapshot_)
         return nullptr;
     // QML 包装对象单独持有副本，其生命周期和可变数据不与跨线程快照共享。
+    // 每次调用返回新对象：QML 侧不能按对象身份判断"选择未变"，只能比较内容。
     auto* selection = new QSelection(std::make_unique<Selection>(*selection_snapshot_));
     QJSEngine::setObjectOwnership(selection, QJSEngine::JavaScriptOwnership);
     return selection;

@@ -29,6 +29,11 @@ public:
      */
     const core::ArgObject& value(std::size_t index) const;
     /**
+     * @brief 读取参数声明默认值（由 ArgType::content 解析，不随当前值变化）
+     * @throw std::out_of_range 下标越界
+     */
+    core::ArgObject defaultValue(std::size_t index) const;
+    /**
      * @brief 设置参数当前值
      * @throw std::out_of_range 下标越界
      */

@@ -221,7 +221,7 @@ _For more examples, please refer to the [Documentation](https://gitee.com/Zenith
 * [ ] 任务执行  
   * [x] 任务的失败恢复与撤销重做
     * [x] 模型层快照/恢复原语（组件/模型级 takeSnapshot/restoreSnapshot）
-    * [x] 撤销重做：边界自动记录（Auto）+ Manual staged 预览会话（beginStaged/commitStaged/cancelStaged/revertStaged），线性历史；设计约定见 AGENTS.md 第 10 节
+    * [x] 撤销重做：边界自动记录（Auto）+ Manual staged 预览会话（beginStaged/commitStaged/cancelStaged/revertStaged），线性历史；设计约定见 `model/data/Undo.md`
   * [ ] 任务暂停或断点：算法执行过程中的调试。一般都是每次执行输出一个结果到文件再打开模型查看情况，也许可以做到更精细的算法控制
   * [ ] UI的更新机制：数据更新还挺困难。比如数据更新可能会导致当前操作不合法，需要考虑避免
 * [ ] 从软件中剥离业务逻辑：这服务于以下几点
@@ -233,6 +233,10 @@ _For more examples, please refer to the [Documentation](https://gitee.com/Zenith
     * [ ] 无头 CLI 与 wheel 打包（含插件加载的 Qt 解耦）
   * [ ] 无头软件：软件不是必须得要一个UI吧！命令行也是一种调用接口方法
   * [ ] C/S架构：模型层打包成服务器上的服务，类ParaView
+* [ ] **MCP 功能暴露与工具化**：
+  * [ ] 四个静态类型化元工具暴露 feature：`list_features` / `describe_feature` / `call_feature` / `get_operation_status`
+  * [ ] 自由 Python 执行 `execute_python`（默认关闭、显式配置开启）：GUI 线程同步执行多语句脚本，共享 `__main__` 命名空间，赋值 `_result_` 返回 JSON；非事务、不可安全中止、不自动重试
+  * [ ] Python 执行实施顺序：先完成 Python 运行时脚本执行入口与测试；PR199 合并后补宿主桥接 `precess.app.execute_script`；最后随工具化接入 `execute_python` 工具
 * [ ] 插件管理
   * [x] 插件管理界面：偏好设置中提供插件注册/注销管理
   * [ ] 完善动态插件机制：ABI稳定过于抽象，在用户的插件使用过程中逐渐完善

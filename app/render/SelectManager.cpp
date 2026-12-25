@@ -21,6 +21,7 @@ SelectManager::SelectManager(vtkRenderer& renderer,
 
 SelectManager::~SelectManager() = default;
 
+// 区间依赖 SelectMode 的声明顺序（见 core/Core.h）。
 static bool is_mesh_mode(SelectMode m) { return m >= SelectMode::Vertex && m <= SelectMode::Solid; }
 static bool is_geom_mode(SelectMode m) { return m >= SelectMode::GeometryVertex && m <= SelectMode::GeometrySolid; }
 
@@ -59,6 +60,8 @@ void SelectManager::setPenetrating(bool enabled)
 
 void SelectManager::setSelectMode(const std::string& select_mode)
 {
+    // 模式名来自 QML 的 App.selection.selectMode；未匹配任何名字时落回 None。
+    // TODO 枚举统一后直接接收 ElementEnum::Type。
     SelectMode mode = SelectMode::None;
     if (select_mode == "Vertex") {
         mode = SelectMode::Vertex;
