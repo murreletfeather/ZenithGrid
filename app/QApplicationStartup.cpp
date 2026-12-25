@@ -21,6 +21,7 @@
 #include <QQuickItem>
 #include <QQuickVTKItem.h>
 #include <QQuickWindow>
+#include <QTimer>
 #endif
 
 #include <QGuiApplication>
@@ -155,8 +156,11 @@ void QApplicationStartup::initializeModelServices()
             app_.installEventFilter(key_event_forwarder_.get());
         }
 #ifndef __EMSCRIPTEN__
-        model_manager->getPythonRuntime()->startMcp([model_manager] {
-            return model_manager->getTaskStatus()->isWritePending();
+        // 先处理窗口激活与输入事件，再在 GUI 线程加载 Python 和 MCP。
+        QTimer::singleShot(250, model_manager, [model_manager] {
+            model_manager->getPythonRuntime()->startMcp([model_manager] {
+                return model_manager->getTaskStatus()->isWritePending();
+            });
         });
 #endif
     }
