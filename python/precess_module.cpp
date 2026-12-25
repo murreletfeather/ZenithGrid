@@ -182,23 +182,18 @@ std::string fileDirectionName(systems::feature::FileDirection direction)
     return "Unknown";
 }
 
-// Combo 选项解析：content 形如 "选项1,选项2|默认下标"（与 SideBar.qml 同约定），
-// 供 feature_params 自省暴露下标到选项文本的映射
-std::vector<std::string> comboOptions(const core::ArgType& type)
+// Combo 选项和 Selector 拾取模式均按声明顺序以逗号分隔。
+std::vector<std::string> splitOptions(std::string_view content)
 {
     std::vector<std::string> options;
-    std::string content = type.content;
-    const auto pipe = content.find('|');
-    if (pipe != std::string::npos)
-        content.resize(pipe);
     std::size_t begin = 0;
     while (true) {
         const auto comma = content.find(',', begin);
         if (comma == std::string::npos) {
-            options.push_back(content.substr(begin));
+            options.emplace_back(content.substr(begin));
             break;
         }
-        options.push_back(content.substr(begin, comma - begin));
+        options.emplace_back(content.substr(begin, comma - begin));
         begin = comma + 1;
     }
     return options;
@@ -231,7 +226,9 @@ core::ArgObject pythonToArgObject(const core::ArgType& type, py::handle value)
         // 字段校验在 Selection 的属性赋值时完成，此处只做类型转换；
         // pybind 的 cast 失败默认抛 RuntimeError 且不点明参数，转成带参数名的 TypeError
         try {
-            return core::ArgObject::create<ArgTypeEnum::Selector>(value.cast<std::shared_ptr<Selection>>());
+            // 参数按值保存，避免脚本后续修改绕过 ParameterChangedEvent。
+            const auto selection = value.cast<std::shared_ptr<Selection>>();
+            return core::ArgObject::create<ArgTypeEnum::Selector>(selection ? std::make_shared<Selection>(*selection) : nullptr);
         } catch (const py::cast_error&) {
             throw py::type_error("参数 \"" + type.name + "\" 需要 precess.Selection");
         }
@@ -282,7 +279,7 @@ py::object argObjectToPython(const core::ArgType& type, const core::ArgObject& o
         if (const auto* value = object.get<ArgTypeEnum::Selector>()) {
             if (!*value)
                 return py::none();
-            return py::cast(*value);
+            return py::cast(std::make_shared<Selection>(**value));
         }
         break;
     case ArgTypeEnum::Button:
@@ -520,17 +517,20 @@ PYBIND11_MODULE(precess, m)
                 item["name"] = type.name;
                 item["type"] = argTypeName(type.type);
                 item["desc"] = type.desc;
-                item["default"] = type.content; // 原始 content（Combo 含选项串）
+                item["default"] = argObjectToPython(type, params->defaultValue(i));
                 item["current"] = argObjectToPython(type, params->value(i));
                 if (type.type == ArgTypeEnum::Combo)
-                    item["options"] = comboOptions(type);
+                    item["options"] = splitOptions(std::string_view(type.content).substr(0, type.content.find('|')));
+                if (type.type == ArgTypeEnum::Selector)
+                    item["selection_modes"] = type.content.empty() ? std::vector<std::string> {} : splitOptions(type.content);
                 result.append(item);
             }
             return result;
         }, py::arg("feature"),
-           "参数自省：按声明序返回 [{index, name, type, desc, default, current, options?}, ...]；"
-           "default 是声明串原文，current 是类型化当前值（Combo 为选项下标、"
-           "Selector 为 {ids, type, component_id}、Path 为 UTF-8 文本；尚未选择或取不到时为 None）")
+           "参数自省：按声明序返回 [{index, name, type, desc, default, current, options?, selection_modes?}, ...]；"
+           "default 是声明默认值、current 是当前值，两者同为类型化值（Combo 为选项下标，"
+           "选项文本单列 options；Selector 回读为 Selection 副本，空指针为 None；"
+           "selection_modes 为声明的拾取模式提示，未指定时为空列表；Path 为 UTF-8 文本）")
         // 顺序传参调用：实参按声明序映射到参数（前缀可省略，省略者保留当前值），
         // 完成后 invoke——invoke 是操作边界（undo 自动记录 + 通知 flush）
         .def("call", [](Session& s, const std::string& unique_name, py::args args) {

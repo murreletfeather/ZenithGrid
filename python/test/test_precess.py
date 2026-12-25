@@ -70,6 +70,8 @@ if plugins_dir.is_dir():
                                                "Y 方向长度", "Z 方向长度", "写入目标"]
     assert [p["type"] for p in box_params] == ["Float"] * 6 + ["Combo"]
     assert box_params[-1]["options"] == ["添加到当前 Component", "新建 Component", "新建 Model"]
+    # default 为声明默认下标，选项文本单列 options，不重复混在 default 里
+    assert box_params[-1]["default"] == 0, box_params[-1]
 
     # 写入目标 = 新建 Model（Combo 参数下标 6 的选项下标 2）
     assert session.set_parameter("CreateBox", 6, 2)
@@ -180,6 +182,17 @@ if plugins_dir.is_dir():
     assert current_section.type == "GeometryFace", current_section
     assert current_section.component_id == extrude_component_id, current_section
 
+    assert extrude_params[0]["selection_modes"] == ["GeometryFace"]
+    assert session.feature_params("SplitFace")[1]["selection_modes"] == ["GeometryEdge", "GeometryFace"]
+    assert "selection_modes" not in box_params[-1]
+
+    # 修改入参或回读副本都不能绕过 set_parameter 改写已存储的选择。
+    section.ids = []
+    current_section.component_id = -1
+    stored = session.feature_params("ExtrudeFace")[0]["current"]
+    assert stored.ids == [face_ids[0]], stored
+    assert stored.component_id == extrude_component_id, stored
+
     # 源面保留、拉伸结果追加到源组件：6 源面 + 6 棱柱面，实体 1 -> 2
     extruded_summary = query.geometry_summary(extrude_component_id)
     assert extruded_summary.solid_count == 2, extruded_summary
@@ -218,15 +231,17 @@ if plugins_dir.is_dir():
     assert kw_section.type == "GeometryFace", kw_section
     assert kw_section.component_id == extrude_component_id, kw_section
 
-    # —— 参数当前值：feature_params 每项带 current，与声明串 default 分离 ——
+    # —— 参数默认值与当前值：feature_params 的 default 与 current 同为类型化值 ——
     params_view = session.feature_params("CreateBox")
     assert all("current" in param for param in params_view), params_view
-    # default 是声明串原文（Float/Combo 同为文本），current 是类型化的当前值
-    assert all(isinstance(param["default"], str) for param in params_view), params_view
-    assert params_view[3]["default"] == "10", params_view[3]
+    assert all(isinstance(param["default"], (int, float)) for param in params_view), params_view
+    assert params_view[3]["default"] == 10.0, params_view[3]
     assert all(isinstance(param["current"], (int, float)) for param in params_view), params_view
     assert session.set_parameter("CreateBox", 3, 7.5)
     assert session.feature_params("CreateBox")[3]["current"] == 7.5
+    # default 保留声明默认值，不随当前值改变
+    assert session.feature_params("CreateBox")[3]["default"] == 10.0
+    assert extrude_params[0]["default"] is None, extrude_params[0]
 
     # —— Button 参数：无值触发器，脚本只读不可设 ——
     measure_params = session.feature_params("MeasurePlugin")

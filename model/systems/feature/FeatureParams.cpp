@@ -82,6 +82,14 @@ FeatureParams::FeatureParams(std::vector<core::ArgType> types)
     }
 }
 
+core::ArgObject FeatureParams::defaultValue(std::size_t index) const
+{
+    if (index >= types_.size()) {
+        throw std::out_of_range("FeatureParams::defaultValue: index out of range");
+    }
+    return makeDefaultValue(types_[index]);
+}
+
 const core::ArgObject& FeatureParams::value(std::size_t index) const
 {
     if (index >= values_.size()) {
