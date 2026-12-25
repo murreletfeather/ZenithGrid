@@ -40,6 +40,13 @@ public:
      * @note 插件入口捕获内部标准异常及未知异常，不将读取异常传递到宿主 DLL 边界外。
      */
     std::optional<ComponentDatas> readComponents(const fs::path& path);
+    /**
+     * @brief 按选择顺序将多个组件的顶点、面及显式边写入同一网格，回读时不拆分组件。
+     * @param mgr 提供待导出组件的模型层
+     * @param component_ids 要写出的组件编号，跳过没有网格的组件
+     * @param path 输出文件路径
+     * @throws std::runtime_error 点号超出可表示范围或面、边引用了组件以外的点
+     */
     void writeComponents(const ModelLayer& mgr,
         const std::vector<Index>& component_ids,
         const fs::path& path);

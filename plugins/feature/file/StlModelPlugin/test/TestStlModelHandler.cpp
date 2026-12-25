@@ -1,6 +1,6 @@
 /**
  * @file TestStlModelHandler.cpp
- * @brief StlModelHandler 的单元测试：ASCII/二进制解析、顶点焊接、错误处理与多组件合并导出
+ * @brief StlModelHandler 的单元测试：ASCII/二进制解析、顶点焊接、错误处理与多组件往返
  */
 #include "ComponentData.h"
 #include "MeshData.h"
@@ -12,6 +12,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -186,6 +187,8 @@ TEST_CASE("StlModelHandler reads ASCII STL and welds shared vertices")
 
     writeFile(input, kSquareAsciiStl);
     const ComponentDatas read_components = requireReadComponents(handler, input);
+    REQUIRE(read_components.size() == 1);
+    CHECK(read_components.front()->name == "square");
     const MeshData* mesh = read_components.front()->mesh.get();
 
     // soup 6 顶点按坐标精确焊接为 4 顶点，面连通性保持 2 个三角形
@@ -200,8 +203,13 @@ TEST_CASE("StlModelHandler reads binary STL with welded vertices")
     systems::io::StlModelHandler handler;
     const fs::path input = core::TempFile::instance().path().string() + "_bin.stl";
 
-    writeFile(input, makeBinaryStl(0.0f, 0.0f));
+    // 部分二进制文件的头也以 solid 开头，仍按声明的二进制布局读取。
+    auto bytes = makeBinaryStl(0.0f, 0.0f);
+    bytes.replace(0, 5, "solid");
+    writeFile(input, bytes);
     const ComponentDatas read_components = requireReadComponents(handler, input);
+    REQUIRE(read_components.size() == 1);
+    CHECK(read_components.front()->name == "Comp_0");
     const MeshData* mesh = read_components.front()->mesh.get();
     REQUIRE(mesh->vertex_count_ == 3);
     REQUIRE(mesh->vertex_positions_[1] == std::array<double, 3> { 1.0, 0.0, 0.0 });
@@ -250,6 +258,14 @@ TEST_CASE("StlModelHandler rejects corrupt files")
         REQUIRE_FALSE(handler.readComponents(input).has_value());
     }
 
+    SECTION("a facet cannot span two solids")
+    {
+        const fs::path input = core::TempFile::instance().path().string() + "_boundary.stl";
+        writeFile(input, std::string(kSquareAsciiStl) + "solid A\nfacet normal 0 0 1\nvertex 0 0 0\nendsolid A\n"
+                                                        "solid B\nvertex 1 0 0\nvertex 0 1 0\nendfacet\nendsolid B\n");
+        REQUIRE_FALSE(handler.readComponents(input).has_value());
+    }
+
     SECTION("binary size mismatch")
     {
         const fs::path input = core::TempFile::instance().path().string() + "_badsize.stl";
@@ -284,27 +300,66 @@ TEST_CASE("StlModelHandler writeComponents round-trips a triangle mesh")
     REQUIRE(mesh->face_vertices_offset_ == std::vector<Index> { 0, 3, 6 });
 }
 
-TEST_CASE("StlModelHandler writeComponents merges components with point offset")
+TEST_CASE("StlModelHandler preserves four solid blocks with independent names and local vertex indices")
 {
     systems::io::StlModelHandler handler;
-    const fs::path out = core::TempFile::instance().path().string() + "_merge.stl";
+    const fs::path out = core::TempFile::instance().path().string() + "_solids.stl";
 
-    // 两个正方形组件：合并导出后 8 点 4 三角形
+    // 两个同名组件还完全重合，必须按块分组，不能按名称或坐标合并。
     ModelLayer layer;
-    // 第二个组件 x 平移 5，避免与第一个组件坐标重叠（STL 读回按坐标焊接）
-    const std::vector<Index> first_ids = addMeshComponent(layer, std::make_unique<MeshData>(makeSquareMesh(0.0)));
-    const std::vector<Index> second_ids = addMeshComponent(layer, std::make_unique<MeshData>(makeSquareMesh(5.0)));
+    const std::array<std::string, 4> names { "Front plate", "同名", "同名", "" };
+    const std::array<double, 4> offsets { 5.0, 0.0, 0.0, 1.0 };
+    ComponentDatas components;
+    for (size_t i = 0; i < names.size(); ++i) {
+        auto component = std::make_unique<ComponentData>();
+        component->name = names[i];
+        component->mesh = std::make_unique<MeshData>(makeSquareMesh(offsets[i]));
+        components.push_back(std::move(component));
+    }
+    const Index model_id = layer.addModel("model", std::move(components));
+    const auto& ids = layer.modelById(model_id)->componentIds();
+    REQUIRE(ids.size() == 4);
+    handler.writeComponents(layer, ids, out);
 
-    std::vector<Index> component_ids = first_ids;
-    component_ids.insert(component_ids.end(), second_ids.begin(), second_ids.end());
+    std::ifstream input(out);
+    std::string line;
+    std::vector<std::string> blocks;
+    while (std::getline(input, line)) {
+        if (line.starts_with("solid ") || line.starts_with("endsolid ")) {
+            blocks.push_back(line);
+        }
+    }
+    REQUIRE(blocks == std::vector<std::string> { "solid Front plate", "endsolid Front plate", "solid 同名", "endsolid 同名", "solid 同名", "endsolid 同名", "solid Comp_3", "endsolid Comp_3" });
 
-    REQUIRE_NOTHROW(handler.writeComponents(layer, component_ids, out));
-    REQUIRE(fs::exists(out));
+    const ComponentDatas result = requireReadComponents(handler, out);
+    REQUIRE(result.size() == 4);
+    for (size_t i = 0; i < result.size(); ++i) {
+        REQUIRE(result[i]->mesh);
+        const MeshData& mesh = *result[i]->mesh;
+        const auto expected = makeSquareMesh(offsets[i]);
+        CHECK(result[i]->name == (names[i].empty() ? "Comp_3" : names[i]));
+        CHECK(mesh.vertex_count_ == 4);
+        CHECK(mesh.vertex_positions_ == expected.vertex_positions_);
+        CHECK(mesh.face_vertices_ == expected.face_vertices_);
+        CHECK(mesh.face_vertices_offset_ == expected.face_vertices_offset_);
+    }
+}
 
-    const ComponentDatas read_components = requireReadComponents(handler, out);
-    const MeshData* mesh = read_components.front()->mesh.get();
-    REQUIRE(mesh->vertex_count_ == 8);
-    REQUIRE(mesh->face_vertices_offset_ == std::vector<Index> { 0, 3, 6, 9, 12 });
+TEST_CASE("StlModelHandler groups disconnected triangles by solid and skips empty blocks")
+{
+    systems::io::StlModelHandler handler;
+    const fs::path input = core::TempFile::instance().path().string() + "_disconnected.stl";
+    writeFile(input,
+        "solid empty\nendsolid empty\n"
+        "solid\n"
+        "facet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\n"
+        "facet normal 0 0 1\nouter loop\nvertex 5 0 0\nvertex 6 0 0\nvertex 5 1 0\nendloop\nendfacet\n"
+        "endsolid\n");
+    const ComponentDatas result = requireReadComponents(handler, input);
+    REQUIRE(result.size() == 1);
+    CHECK(result.front()->name == "Comp_0");
+    CHECK(result.front()->mesh->vertex_count_ == 6);
+    CHECK(result.front()->mesh->face_vertices_offset_ == std::vector<Index> { 0, 3, 6 });
 }
 
 TEST_CASE("StlModelHandler writeComponents skips non-triangle faces and refuses empty export")
@@ -330,4 +385,11 @@ TEST_CASE("StlModelHandler writeComponents skips non-triangle faces and refuses 
     const fs::path out = core::TempFile::instance().path().string() + "_quad.stl";
     REQUIRE_NOTHROW(handler.writeComponents(layer, component_ids, out));
     REQUIRE_FALSE(fs::exists(out));
+
+    writeFile(out, "original");
+    REQUIRE_NOTHROW(handler.writeComponents(layer, component_ids, out));
+    std::ifstream input(out);
+    std::string line;
+    REQUIRE(std::getline(input, line));
+    CHECK(line == "original");
 }
