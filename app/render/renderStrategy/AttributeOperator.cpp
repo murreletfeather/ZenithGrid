@@ -297,7 +297,11 @@ vtkSmartPointer<vtkPolyData> filterGlyphInput(vtkPolyData& centers, vtkDataArray
     vtkNew<vtkDoubleArray> vectors;
     vectors->SetName(array.GetName());
     vectors->SetNumberOfComponents(3);
+    auto* ghosts = visible.GetCellGhostArray();
     for (vtkIdType i = 0; i < ids->GetNumberOfValues(); ++i) {
+        // 隐藏标记属于过滤后的单元行，中心和向量仍按原始 ID 取值。
+        if (ghosts && (ghosts->GetValue(i) & vtkDataSetAttributes::HIDDENCELL))
+            continue;
         const auto id = ids->GetValue(i);
         if (id < 0 || id >= centers.GetNumberOfPoints() || id >= array.GetNumberOfTuples())
             continue;
@@ -344,6 +348,9 @@ vtkSmartPointer<vtkPolyData> AttributeOperator::getEdgeGlyphInput(const std::str
     vtkPolyData* centers = ensureCellCenters(*edge_data, mesh_actor_->edge_cell_centers_);
     if (!centers || !centers->GetPoints())
         return nullptr;
+
+    if (mesh_actor_->data_snapshot_->elements_isolated)
+        return filterGlyphInput(*centers, *array, *mesh_actor_->visible_edges_, "vtkOriginalCellIds");
 
     return cellGlyphInput(*edge_data, *centers, *array, mesh_actor_->data_snapshot_->hidden_edge_ids);
 }

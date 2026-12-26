@@ -24,6 +24,7 @@ public:
         vtkRenderer* renderer);
 
     void setVisibility(Index component_id, bool visibility);
+    /** @brief 切换网格样式。进入 WireframeInternal 前，须先用 loadMesh 为缺少内部线框的可见网格补齐快照。 */
     void setCurrentRenderStyle(MeshRenderStyle style);
     MeshRenderStyle getCurrentRenderStyle() const;
 

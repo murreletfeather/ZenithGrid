@@ -222,6 +222,7 @@ Pane {
         }
     }
 
+    // 沿用基线入口，只有右键点中当前唯一选中的行时才提供单行命令。
     function openContextMenu(index) {
         const target = treeView.selectionModel.isSelected(index) ? selectedTarget() : null
         if (!target) {

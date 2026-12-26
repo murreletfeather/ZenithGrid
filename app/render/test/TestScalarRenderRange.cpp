@@ -75,7 +75,8 @@ TEST_CASE("Scalar range filters edge and solid cells but rejects points", "[scal
     auto mesh = scalarMesh();
     MeshPipelineData pipeline;
     pipeline.loadModelData(MakeMeshDataVtk(mesh));
-    const auto original = pipeline.createSnapshot();
+    const auto original = pipeline.createSnapshot(MeshRenderStyle::WireframeInternal);
+    REQUIRE(original->solid_internal_edges);
     pipeline.setScalarConfig(ScalarDisplayConfig { "edge_value", { }, std::array { 1.0, 1.0 } });
     const auto edge_filtered = pipeline.createSnapshot();
     REQUIRE(edge_filtered->visible_edges->GetNumberOfCells() == 1);
@@ -107,7 +108,8 @@ TEST_CASE("Mesh cell types compose with scalar ranges using original cell identi
     auto mesh = scalarMesh();
     MeshPipelineData pipeline;
     pipeline.loadModelData(MakeMeshDataVtk(mesh));
-    const auto original = pipeline.createSnapshot();
+    const auto original = pipeline.createSnapshot(MeshRenderStyle::WireframeInternal);
+    REQUIRE(original->solid_internal_edges);
 
     SECTION("Face types and manual hiding survive compressed range indices")
     {
@@ -124,7 +126,9 @@ TEST_CASE("Mesh cell types compose with scalar ranges using original cell identi
         // 换代清空所有旧单元隐藏 ID，已应用的标量范围仍生效。
         pipeline.loadModelData(MakeMeshDataVtk(mesh));
         const auto reloaded = pipeline.createSnapshot();
-        CHECK_FALSE(reloaded->hasHiddenCells());
+        CHECK(reloaded->hidden_edge_ids.empty());
+        CHECK(reloaded->hidden_face_ids.empty());
+        CHECK(reloaded->hidden_solid_ids.empty());
         REQUIRE(reloaded->scalar_config);
         CHECK(reloaded->scalar_config->display == filtered->scalar_config->display);
         CHECK(reloaded->visible_faces->GetNumberOfCells() == 4);
@@ -154,7 +158,8 @@ TEST_CASE("Mesh cell types compose with scalar ranges using original cell identi
         const auto ranged = pipeline.createSnapshot();
         CHECK(ranged->solid_internal_edges == original->solid_internal_edges);
         pipeline.setCellTypeVisibility(3, VTK_HEXAHEDRON, false);
-        const auto typed = pipeline.createSnapshot();
+        const auto typed = pipeline.createSnapshot(MeshRenderStyle::WireframeInternal);
+        REQUIRE(typed->solid_internal_edges);
         REQUIRE(typed->solid_surface->GetNumberOfCells() == 5);
         auto* ids = vtkIdTypeArray::SafeDownCast(typed->solid_surface->GetCellData()->GetArray("vtkOriginalCellIds"));
         REQUIRE(ids);

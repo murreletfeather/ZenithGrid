@@ -52,11 +52,8 @@ struct MeshDataSnapshot {
     std::vector<vtkIdType> hidden_face_ids;
     std::vector<vtkIdType> hidden_solid_ids;
 
-    /** @brief 检查是否存在局部隐藏的网格单元。 */
-    bool hasHiddenCells() const
-    {
-        return !hidden_edge_ids.empty() || !hidden_face_ids.empty() || !hidden_solid_ids.empty();
-    }
+    /** @brief 切换到带内部线样式时，当前网格是否需要补算线框。 */
+    bool needsInternalEdges() const;
     /** @brief 全场景元素隔离时，只绘制并拾取保留单元。 */
     bool elements_isolated { false }; // TODO：绘制和拾取改为依据最终显隐后，与管线中的隔离标记一并移除。
     MeshClipPlane clip;
@@ -69,6 +66,7 @@ struct MeshDataSnapshot {
     vtkSmartPointer<vtkPolyData> visible_faces;
     vtkSmartPointer<vtkPolyData> visible_edges;
     vtkSmartPointer<vtkPolyData> solid_surface;
+    /** @brief 当前体集合的内部线框，首次请求带内部线样式前可为空。 */
     vtkSmartPointer<vtkPolyData> solid_internal_edges;
     vtkSmartPointer<vtkUnstructuredGrid> clipped_solids;
     std::shared_ptr<const std::vector<unsigned char>> selectable_points;
@@ -87,8 +85,6 @@ public:
     void setVisibility(bool visible);
     /** @brief 批量显示或隐藏匹配的原始单元；type=-1 匹配整个维度，返回显隐是否变化。 */
     bool setCellTypeVisibility(int dimension, int type, bool visible);
-    /** @brief 清空边、面、体的局部隐藏记录。 */
-    void showAllCells();
     /** @brief 从原始单元隐藏 ID 统计各类型的隐藏数量。 */
     std::map<int, Index> hiddenCellTypeCounts(int dimension) const;
     /** @brief 查询数据侧整体网格开关。 */
@@ -122,8 +118,8 @@ public:
     std::optional<std::array<double, 2>> scalarRange(const std::string& attribute);
     /** @brief 校验并保存完整显示配置，空值取消着色和筛选；无效参数不改变当前结果。 */
     void setScalarConfig(std::optional<ScalarDisplayConfig> config);
-    /** @brief 按需生成可见网格输出，发布带重建标记和递增版本的快照。 */
-    std::shared_ptr<const MeshDataSnapshot> createSnapshot();
+    /** @brief 根据目标绘制样式按需补齐内部线框，发布带重建标记和递增版本的快照。 */
+    std::shared_ptr<const MeshDataSnapshot> createSnapshot(MeshRenderStyle style = MeshRenderStyle::FaceWithEdges);
     /** @brief 返回原始网格代次，用于丢弃旧选择消息。 */
     std::uint64_t generation() const { return generation_; }
 
@@ -134,6 +130,8 @@ private:
     void rebuildOutputs();
     /** @brief 按共用优先级读取首先命中的原始数组及实体域。 */
     ScalarAttribute scalarValues(const std::string& attribute) const;
+    /** @brief 仅显示已校验并按升序去重的原始面 ID，空集合隐藏全部面。 */
+    void isolateValidFaces(const std::vector<vtkIdType>& ids);
     /** @brief 按有序原始 ID 增减隐藏单元，返回集合是否变化。 */
     bool updateHiddenIds(std::vector<vtkIdType>& hidden, const std::vector<vtkIdType>& ids, bool visible);
     /** @brief 替换隐藏集合并统一失效网格输出；体变化时也失效未裁剪的体缓存。 */

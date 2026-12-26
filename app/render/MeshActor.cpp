@@ -120,11 +120,16 @@ void MeshActor::applyDataSnapshot(std::shared_ptr<const MeshDataSnapshot> snapsh
     visible_faces_ = renderPolyData(data.visible_faces);
     visible_edges_ = renderPolyData(data.visible_edges);
     solid_surface_ = renderPolyData(data.solid_surface);
-    solid_internal_edges_ = renderPolyData(data.solid_internal_edges);
     face_source_->SetOutput(visible_faces_);
     edge_source_->SetOutput(visible_edges_);
     solid_surface_source_->SetOutput(solid_surface_);
-    solid_internal_source_->SetOutput(solid_internal_edges_);
+    // 构造时已绑定空线框，仅在线框变化或失效时替换。
+    const auto* previous_edges = previous ? previous->solid_internal_edges.GetPointer() : nullptr;
+    if (previous_edges != data.solid_internal_edges.GetPointer()) {
+        solid_internal_edges_ = data.solid_internal_edges
+            ? renderPolyData(data.solid_internal_edges) : vtkSmartPointer<vtkPolyData>::New();
+        solid_internal_source_->SetOutput(solid_internal_edges_);
+    }
     clip_plane_->SetOrigin(data.clip.origin.data());
     clip_plane_->SetNormal(data.clip.normal.data());
     topology_diagnostics_->setClipPlane(data.clip.enabled ? clip_plane_.GetPointer() : nullptr);

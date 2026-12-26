@@ -562,7 +562,7 @@ void QRenderWindow::applyClipPlane(const MeshClipPlane& plane)
 
 std::shared_ptr<const MeshDataSnapshot> QRenderWindow::prepareMeshSnapshot(Index component_id)
 {
-    auto snapshot = mesh_pipeline_data_.at(component_id)->createSnapshot();
+    auto snapshot = mesh_pipeline_data_.at(component_id)->createSnapshot(mesh_style_);
     if (snapshot->mesh_outputs_rebuilt)
         invalidateElementSelection();
     mesh_snapshots_[component_id] = snapshot;
@@ -578,7 +578,7 @@ void QRenderWindow::loadMeshData(Index component_id, const MeshDataVtk& data)
     pipeline->loadModelData(data);
     pipeline->setClipPlane(mesh_clip_);
     // 管线自行恢复仍适用的配置，只发布最终结果。
-    publishMeshUpdate(component_id, pipeline->createSnapshot());
+    publishMeshUpdate(component_id, pipeline->createSnapshot(mesh_style_));
     publishComponentVisibility(component_id);
     emit scalarRangeChanged(component_id);
 }
@@ -1045,7 +1045,7 @@ bool QRenderWindow::setAttriMode(
             spdlog::warn("{}", error.what());
             return false;
         }
-        publishMeshUpdate(component_id, pipeline->second->createSnapshot(), true);
+        publishMeshUpdate(component_id, pipeline->second->createSnapshot(mesh_style_), true);
         return true;
     }
     if (const auto snapshot = mesh_snapshots_.find(component_id);
@@ -1155,7 +1155,7 @@ void QRenderWindow::deactivateScalarRange(Index component_id)
 {
     if (const auto pipeline = mesh_pipeline_data_.find(component_id); pipeline != mesh_pipeline_data_.end()) {
         pipeline->second->setScalarConfig(std::nullopt);
-        publishMeshUpdate(component_id, pipeline->second->createSnapshot());
+        publishMeshUpdate(component_id, pipeline->second->createSnapshot(mesh_style_));
     }
 }
 
@@ -1205,9 +1205,19 @@ int QRenderWindow::getSurfacePrecision() const
 void QRenderWindow::setMeshStyle(int style)
 {
     mesh_style_ = static_cast<MeshRenderStyle>(style);
-    dispatch_async([style, this](vtkRenderWindow* renderWindow, vtkUserData userData) -> void {
+    // 样式切换只为缺少线框的可见网格补算，渲染线程仍只安装已完成的快照。
+    std::vector<std::pair<Index, std::shared_ptr<const MeshDataSnapshot>>> snapshots;
+    if (mesh_style_ == MeshRenderStyle::WireframeInternal) {
+        for (const auto& [id, snapshot] : mesh_snapshots_) {
+            if (snapshot->needsInternalEdges())
+                snapshots.emplace_back(id, prepareMeshSnapshot(id));
+        }
+    }
+    dispatch_async([style, snapshots = std::move(snapshots), this](vtkRenderWindow* renderWindow, vtkUserData userData) -> void {
         Data* vtk = Data::SafeDownCast(userData);
         if (vtk->mesh_actor_manager_) {
+            for (const auto& [id, snapshot] : snapshots)
+                vtk->mesh_actor_manager_->loadMesh(id, snapshot, vtk->renderer_);
             vtk->mesh_actor_manager_->setCurrentRenderStyle(static_cast<MeshRenderStyle>(style));
         }
         if (select_manager_) {

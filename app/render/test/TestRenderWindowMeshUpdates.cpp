@@ -613,8 +613,31 @@ TEST_CASE("Viewport mesh type visibility clears selection when outputs are rebui
         pick(3.5, 0.25);
         REQUIRE(selectionIds() == std::vector<Index> { 1 });
 
+        // 通过真实窗口切换样式，首次补线框应保留楔体选择，再次进入复用同一输出。
+        const auto actor = scene->mesh_actor_manager_->getComponentActor(component_id);
+        REQUIRE(actor);
+        auto* mapper = AttributeOperator(actor.get()).getSolidMapper();
+        const auto switch_style = [&](MeshRenderStyle style) {
+            viewport.item.setMeshStyle(static_cast<int>(style));
+            viewport.flush();
+            QCoreApplication::processEvents();
+            mapper->Update();
+        };
+        switch_style(MeshRenderStyle::WireframeInternal);
+        const vtkSmartPointer<vtkPolyData> wedge = mapper->GetInput();
+        REQUIRE(wedge);
+        CHECK(wedge->GetNumberOfLines() == 9);
+        CHECK(selectionIds() == std::vector<Index> { 1 });
+        switch_style(MeshRenderStyle::FaceWithEdges);
+        CHECK(mapper->GetInput()->GetNumberOfPolys() == 5);
+        switch_style(MeshRenderStyle::WireframeInternal);
+        CHECK(mapper->GetInput() == wedge.GetPointer());
+
         setTypeVisible(3, VTK_HEXAHEDRON, true);
         CHECK(selectionIds().empty());
         CHECK(highlighted->GetNumberOfCells() == 0);
+        mapper->Update();
+        CHECK(mapper->GetInput()->GetNumberOfLines() == 21);
+        CHECK(wedge->GetNumberOfLines() == 9);
     }
 }

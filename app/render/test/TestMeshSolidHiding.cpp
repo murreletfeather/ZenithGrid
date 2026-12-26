@@ -159,7 +159,8 @@ TEST_CASE("MeshPipelineData solid visibility preserves snapshots and reuses unch
     MeshData mesh = MakeMeshData();
     MeshPipelineData data;
     data.loadModelData(MakeMeshDataVtk(mesh));
-    const auto original = data.createSnapshot();
+    const auto original = data.createSnapshot(MeshRenderStyle::WireframeInternal);
+    REQUIRE(original->solid_internal_edges);
     // 体身份与面身份都必须保持 vtkIdTypeArray，避免拾取侧按原类型读取失败；
     // 原始体 ID 必须与单元顺序一一对应，体隐藏与拾取才能共用同一 ID 空间。
     const auto original_solid_ids = solidIdValues(original->original_solids);
@@ -170,7 +171,14 @@ TEST_CASE("MeshPipelineData solid visibility preserves snapshots and reuses unch
     REQUIRE(visibleSolidIds(original->solid_surface) == std::vector<vtkIdType>({ 0, 1 }));
 
     CHECK(data.hideSolids({ 0, 0, -1, 2 }));
-    const auto hidden = data.createSnapshot();
+    // 隐藏集合改变后先废弃旧线框，切换到带内部线时再生成。
+    const auto surface = data.createSnapshot();
+    CHECK_FALSE(surface->solid_internal_edges);
+    const auto hidden = data.createSnapshot(MeshRenderStyle::WireframeInternal);
+    REQUIRE(hidden->solid_internal_edges);
+    CHECK_FALSE(hidden->mesh_outputs_rebuilt);
+    CHECK(hidden->solid_surface == surface->solid_surface);
+    CHECK_FALSE(surface->solid_internal_edges);
     CHECK(hidden->hidden_solid_ids == std::vector<vtkIdType> { 0 });
     // 手动隐藏后再隐藏相同类型，须沿用原始体 ID 与可见体缓存。
     CHECK_FALSE(data.setCellTypeVisibility(3, original->original_solids->GetCellType(0), false));
@@ -204,7 +212,9 @@ TEST_CASE("MeshPipelineData solid visibility preserves snapshots and reuses unch
     data.isolateSolids({ 0 });
     data.hideSolids({ 0 });
     CHECK(data.createSnapshot()->solid_surface->GetNumberOfCells() == 0);
-    CHECK(data.createSnapshot()->solid_internal_edges->GetNumberOfCells() == 0);
+    const auto empty = data.createSnapshot(MeshRenderStyle::WireframeInternal);
+    REQUIRE(empty->solid_internal_edges);
+    CHECK(empty->solid_internal_edges->GetNumberOfCells() == 0);
 
     data.showAllSolids();
     CHECK(visibleSolidIds(data.createSnapshot()->solid_surface) == std::vector<vtkIdType>({ 0, 1 }));

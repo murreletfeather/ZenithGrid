@@ -140,8 +140,12 @@ void markSelectablePoints(vtkDataSet* data, std::vector<unsigned char>& mask)
         spdlog::warn("[MeshPipeline] selectable-point mask: dataset has cells but no vtkOriginalPointIds, skipped");
         return;
     }
+    auto* ghosts = data->GetCellGhostArray();
     vtkNew<vtkIdList> cell_pts;
     for (vtkIdType c = 0; c < data->GetNumberOfCells(); ++c) {
+        // 退化面保留原始编号，但不能让仅被它引用的点参与穿透拾取和隔离箭头。
+        if (ghosts && (ghosts->GetValue(c) & vtkDataSetAttributes::HIDDENCELL))
+            continue;
         data->GetCellPoints(c, cell_pts);
         for (vtkIdType i = 0; i < cell_pts->GetNumberOfIds(); ++i) {
             const vtkIdType local = cell_pts->GetId(i);
@@ -269,6 +273,11 @@ void createSolidGrid(const MeshDataVtk& model_data, vtkPoints& points, vtkUnstru
     solid_data.SetPolyhedralCells(cell_types, solid_cells, face_locations, faces);
 }
 
+}
+
+bool MeshDataSnapshot::needsInternalEdges() const
+{
+    return visible && !elements_isolated && !solid_internal_edges && original_solids && original_solids->GetNumberOfCells() > 0;
 }
 
 MeshPipelineData::MeshPipelineData()
@@ -531,14 +540,6 @@ std::map<int, Index> MeshPipelineData::hiddenCellTypeCounts(int dimension) const
     return counts;
 }
 
-void MeshPipelineData::showAllCells()
-{
-    assertOwnerThread();
-    showAllFaces();
-    showAllSolids();
-    setHiddenIds(hidden_edge_ids_, {});
-}
-
 bool MeshPipelineData::hideFaces(const std::vector<vtkIdType>& face_ids)
 {
     assertOwnerThread();
@@ -556,7 +557,7 @@ bool MeshPipelineData::showFaces(const std::vector<vtkIdType>& face_ids)
     if (ids.empty())
         return false;
     if (!visible_) {
-        isolateFaces(ids);
+        isolateValidFaces(ids);
         return true;
     }
     return updateHiddenIds(hidden_face_ids_, ids, true);
@@ -567,7 +568,11 @@ void MeshPipelineData::isolateFaces(const std::vector<vtkIdType>& face_ids)
     assertOwnerThread();
     if (!face_data_)
         return;
-    const auto ids = validCellIds(face_ids, face_data_->GetNumberOfCells());
+    isolateValidFaces(validCellIds(face_ids, face_data_->GetNumberOfCells()));
+}
+
+void MeshPipelineData::isolateValidFaces(const std::vector<vtkIdType>& ids)
+{
     setHiddenIds(hidden_face_ids_, complementCellIds(face_data_->GetNumberOfCells(), ids));
     visible_ = true;
     dirty_ = true;
@@ -618,7 +623,9 @@ void MeshPipelineData::isolateElements(const std::vector<vtkIdType>& face_ids, c
 void MeshPipelineData::restoreElements()
 {
     assertOwnerThread();
-    showAllCells();
+    showAllFaces();
+    showAllSolids();
+    setHiddenIds(hidden_edge_ids_, {});
     if (elements_isolated_) {
         elements_isolated_ = false;
         dirty_ = true;
@@ -829,25 +836,13 @@ void MeshPipelineData::rebuildOutputs()
     vtkNew<vtkGeometryFilter> surface;
     surface->SetInputData(solids);
     surface->Update();
-    // 内部线框按体 ID 过滤，并沿用现有裁剪和标量范围规则。
-    // 只有源数据或隐藏的体 ID 改变时才重新提边。
-    vtkSmartPointer<vtkPolyData> internal_edges;
-    if (prepared_ && prepared_->source == source_ && prepared_->hidden_solid_ids == hidden_solid_ids_) {
-        internal_edges = prepared_->solid_internal_edges;
-    } else {
-        // 内部线框沿用原始体，不受标量范围筛选影响，只在重建时额外提取。
-        auto wireframe_solids = visible_solids;
-        if (range_solids != solid_data_)
-            wireframe_solids = hidden_solid_ids_.empty() ? solid_data_ : extractVisibleCells(solid_data_, hidden_solid_ids_);
-        vtkNew<vtkExtractEdges> extractor;
-        extractor->SetInputData(wireframe_solids);
-        // 保留输入点集及身份数组，不按坐标合并；拾取时经身份数组还原组件点 ID。
-        extractor->UseAllPointsOn();
-        extractor->Update();
-        internal_edges = publishPolyData(extractor->GetOutput());
-    }
 
-    prepared_ = std::make_shared<MeshDataSnapshot>();
+    // 线框只依赖源网格和隐藏体，面、边、裁剪及标量范围变化均可沿用缓存。
+    auto next = std::make_shared<MeshDataSnapshot>();
+    if (prepared_ && prepared_->solid_internal_edges && prepared_->source == source_
+        && prepared_->hidden_solid_ids == hidden_solid_ids_)
+        next->solid_internal_edges = prepared_->solid_internal_edges;
+    prepared_ = std::move(next);
     prepared_->source = source_;
     prepared_->hidden_edge_ids = hidden_edge_ids_;
     prepared_->hidden_face_ids = hidden_face_ids_;
@@ -861,7 +856,6 @@ void MeshPipelineData::rebuildOutputs()
     prepared_->visible_faces = publishPolyData(faces);
     prepared_->visible_edges = publishPolyData(edges);
     prepared_->solid_surface = publishPolyData(surface->GetOutput());
-    prepared_->solid_internal_edges = internal_edges;
 
     // 穿透选点资格：按保留下来的 face/edge/solid 单元实际引用的点收集，取并集。
     // 位图按组件原始点下标索引，与 MeshActor 的公共 vtkPoints 同一键空间。
@@ -881,7 +875,7 @@ void MeshPipelineData::rebuildOutputs()
     dirty_ = false;
 }
 
-std::shared_ptr<const MeshDataSnapshot> MeshPipelineData::createSnapshot()
+std::shared_ptr<const MeshDataSnapshot> MeshPipelineData::createSnapshot(MeshRenderStyle style)
 {
     assertOwnerThread();
     if (!source_)
@@ -890,11 +884,25 @@ std::shared_ptr<const MeshDataSnapshot> MeshPipelineData::createSnapshot()
     const bool mesh_outputs_rebuilt = dirty_ || !prepared_;
     if (mesh_outputs_rebuilt)
         rebuildOutputs();
+
+    // 隔离时绘制体表面线。仅补齐内部线框不会重建已有输出或使选区失效。
+    prepared_->visible = visible_;
+    if (style == MeshRenderStyle::WireframeInternal && prepared_->needsInternalEdges()) {
+        // 内部线框沿用裁剪、标量范围之前的体；只有范围筛选绕过可见体缓存时才需单独过滤。
+        auto solids = solid_data_;
+        if (!hidden_solid_ids_.empty())
+            solids = visible_solids_cache_ ? visible_solids_cache_ : extractVisibleCells(solid_data_, hidden_solid_ids_);
+        vtkNew<vtkExtractEdges> extractor;
+        extractor->SetInputData(solids);
+        // 保留原始点号映射，不按坐标合并重合点。
+        extractor->UseAllPointsOn();
+        extractor->Update();
+        prepared_->solid_internal_edges = publishPolyData(extractor->GetOutput());
+    }
     auto snapshot = std::make_shared<MeshDataSnapshot>(*prepared_);
     snapshot->mesh_outputs_rebuilt = mesh_outputs_rebuilt;
     snapshot->generation = generation_;
     snapshot->revision = ++revision_;
-    snapshot->visible = visible_;
     snapshot->scalar_config = scalar_config_;
     return snapshot;
 }

@@ -53,6 +53,7 @@ public:
     bool isVisible() const;
     /** @brief 查询网格显隐开关，供组件级反转使用，不受渲染样式影响。 */
     bool isVisibilityEnabled() const { return visibility_; }
+    /** @brief 切换绘制样式。切到 WireframeInternal 前，须通过 applyDataSnapshot 安装该样式所需的快照。 */
     void setRenderStyle(MeshRenderStyle style);
     MeshRenderStyle getRenderStyle() const;
 
