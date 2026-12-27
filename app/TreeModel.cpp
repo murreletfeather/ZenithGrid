@@ -917,9 +917,17 @@ void TreeModel::syncMeshCellVisibility(Index component_id, const QVariantList& h
     if (component_id < 0 || (modelQuery_ && !modelQuery_->hasComponent(component_id)))
         return;
     auto& counts = sub_visibility_[component_id].hidden_counts;
-    if (counts == hidden_counts)
+    // 未回传的维度沿用原计数，空映射则清除该维度原有的隐藏计数。
+    counts.resize(hidden_counts.size());
+    bool changed = false;
+    for (qsizetype i = 0; i < hidden_counts.size(); ++i) {
+        if (!hidden_counts[i].isValid() || counts[i] == hidden_counts[i])
+            continue;
+        counts[i] = hidden_counts[i];
+        changed = true;
+    }
+    if (!changed)
         return;
-    counts = hidden_counts;
 
     const auto it = component_lookup_.find(component_id);
     if (it == component_lookup_.end())

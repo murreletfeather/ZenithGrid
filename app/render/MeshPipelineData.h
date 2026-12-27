@@ -134,7 +134,7 @@ private:
     void isolateValidFaces(const std::vector<vtkIdType>& ids);
     /** @brief 按有序原始 ID 增减隐藏单元，返回集合是否变化。 */
     bool updateHiddenIds(std::vector<vtkIdType>& hidden, const std::vector<vtkIdType>& ids, bool visible);
-    /** @brief 替换隐藏集合并统一失效网格输出；体变化时也失效未裁剪的体缓存。 */
+    /** @brief 替换隐藏集合并标记输出待重建，体显隐变化时清空可见体和内部线框缓存。 */
     bool setHiddenIds(std::vector<vtkIdType>& hidden, std::vector<vtkIdType> ids);
 
     std::thread::id owner_thread_;

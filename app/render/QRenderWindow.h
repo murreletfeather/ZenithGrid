@@ -275,7 +275,7 @@ signals:
     void scalarRangeChanged(Index component_id);
     /** @brief 回传网格和几何的整体开关。 */
     void componentVisibilityChanged(Index component_id, bool mesh_visible, bool geometry_visible);
-    /** @brief 回传各维度的隐藏单元计数供对象树派生眼睛状态。 */
+    /** @brief 按 1D、2D、3D 回传隐藏计数，无效项表示未更新，空映射表示该维度没有隐藏记录。 */
     void meshCellVisibilityChanged(Index component_id, const QVariantList& hidden_counts);
 
 protected:
@@ -347,8 +347,8 @@ private:
     bool matchesElementSelection(Index component_id, const ElementSelection& selection) const;
     /** @brief 立即阻止已经缓存的面、体选择触发命令，等待渲染侧回传新选择。 */
     void invalidateElementSelection();
-    /** @brief 在 GUI 线程发布当前显隐结果，对象树只接收最新状态。 */
-    void publishComponentVisibility(Index component_id);
+    /** @brief 仅回传指定维度的隐藏计数，维度为 0 时同步整体显隐及全部维度。 */
+    void publishComponentVisibility(Index component_id, int changed_dimension = 0);
     // QQuickVTKItem 会接管事件分发，GUI 排队通知交给独立 QObject。
     QObject selection_dispatcher_;
     std::shared_ptr<const Selection> selection_snapshot_; //> 仅 GUI 线程访问

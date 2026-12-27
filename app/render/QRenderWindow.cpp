@@ -638,7 +638,7 @@ void QRenderWindow::applyElementOperation(ElementKind kind, ElementOperation ope
 
     std::vector<std::pair<Index, std::shared_ptr<const MeshDataSnapshot>>> snapshots;
     GeometryVisibility geometry_updates;
-    std::vector<Index> notifications;
+    std::vector<std::pair<Index, int>> notifications;
     if (isolate) {
         const std::vector<vtkIdType> empty_ids;
         for (const auto id : getSceneComponentIds()) {
@@ -661,12 +661,14 @@ void QRenderWindow::applyElementOperation(ElementKind kind, ElementOperation ope
                 geometry->second = false;
                 geometry_updates.emplace(id, false);
             }
-            notifications.push_back(id);
+            notifications.emplace_back(id, 0);
         }
     } else {
         const auto& selected = is_face ? faces : solids;
         for (const auto& [id, ids] : selected) {
             auto& pipeline = *mesh_pipeline_data_.at(id);
+            // 同批选择中，只有从整体关闭恢复的组件需要回传全部维度。
+            const int dimension = pipeline.isVisibilityEnabled() ? (is_face ? 2 : 3) : 0;
             if (is_face) {
                 const bool changed = operation == ElementOperation::Show ? pipeline.showFaces(ids) : pipeline.hideFaces(ids);
                 if (!changed)
@@ -674,7 +676,7 @@ void QRenderWindow::applyElementOperation(ElementKind kind, ElementOperation ope
             } else if (!pipeline.hideSolids(ids)) {
                 continue;
             }
-            notifications.push_back(id);
+            notifications.emplace_back(id, dimension);
             snapshots.emplace_back(id, prepareMeshSnapshot(id));
         }
     }
@@ -693,8 +695,8 @@ void QRenderWindow::applyElementOperation(ElementKind kind, ElementOperation ope
             vtk->geometry_actor_manager_->setVisibility(id, visible);
         publishSelection();
     });
-    for (auto id : notifications)
-        publishComponentVisibility(id);
+    for (const auto& [id, dimension] : notifications)
+        publishComponentVisibility(id, dimension);
 }
 
 void QRenderWindow::onModelChanged(Index model_id)
@@ -904,22 +906,26 @@ void QRenderWindow::queueSelection(std::shared_ptr<const Selection> snapshot,
             emit selectedChanged(); }, Qt::QueuedConnection);
 }
 
-void QRenderWindow::publishComponentVisibility(Index component_id)
+void QRenderWindow::publishComponentVisibility(Index component_id, int changed_dimension)
 {
-    const auto mesh = mesh_snapshots_.find(component_id);
-    const auto geometry = geometry_visibility_.find(component_id);
-    emit componentVisibilityChanged(component_id, mesh != mesh_snapshots_.end() && mesh->second->visible,
-        geometry != geometry_visibility_.end() && geometry->second);
+    if (changed_dimension == 0) {
+        const auto mesh = mesh_snapshots_.find(component_id);
+        const auto geometry = geometry_visibility_.find(component_id);
+        emit componentVisibilityChanged(component_id, mesh != mesh_snapshots_.end() && mesh->second->visible,
+            geometry != geometry_visibility_.end() && geometry->second);
+    }
 
-    QVariantList hidden_counts;
+    QVariantList hidden_counts(3);
     const auto pipeline = mesh_pipeline_data_.find(component_id);
     for (int dimension = 1; dimension <= 3; ++dimension) {
+        if (changed_dimension != 0 && dimension != changed_dimension)
+            continue;
         QVariantMap counts;
         if (pipeline != mesh_pipeline_data_.end()) {
             for (const auto& [type, count] : pipeline->second->hiddenCellTypeCounts(dimension))
                 counts.insert(QString::number(type), count);
         }
-        hidden_counts.push_back(counts);
+        hidden_counts[dimension - 1] = counts;
     }
     emit meshCellVisibilityChanged(component_id, hidden_counts);
 }
@@ -930,11 +936,13 @@ void QRenderWindow::setMeshCellVisibility(Index component_id, int dimension, int
     if (found == mesh_pipeline_data_.end())
         return;
     auto& pipeline = *found->second;
+    // 从整体关闭的网格局部恢复时，其他维度也会重新生成隐藏 ID。
+    const int changed_dimension = visible && !pipeline.isVisibilityEnabled() ? 0 : dimension;
     if (!pipeline.setCellTypeVisibility(dimension, cell_type, visible))
         return;
 
     publishMeshVisibilityUpdate(component_id);
-    publishComponentVisibility(component_id);
+    publishComponentVisibility(component_id, changed_dimension);
 }
 
 void QRenderWindow::setModelQuery(QModelQuery* query)

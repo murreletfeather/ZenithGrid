@@ -237,7 +237,7 @@ TEST_CASE("Actual QML batches cells from the tree eye and retains counts and exp
     REQUIRE(rows > 5);
 
     // 从原有眼睛入口批量显隐。
-    const auto request = [&](const QModelIndex& index, int dimension, int type, bool visible) {
+    const auto request = [&](const QModelIndex& index, int dimension, int type, bool visible, bool full_update = false) {
         CHECK(tree->data(index, TreeModel::CanToggleVisibilityRole).toBool());
         int requests = 0;
         const auto connection = QObject::connect(tree, &TreeModel::meshCellVisibilityRequested, tree,
@@ -248,7 +248,17 @@ TEST_CASE("Actual QML batches cells from the tree eye and retains counts and exp
                 CHECK(requested_visible == visible);
                 ++requests;
             });
-        const auto disconnect = qScopeGuard([&] { QObject::disconnect(connection); });
+        QVariantList updates;
+        const auto reply = QObject::connect(viewport, &QRenderWindow::meshCellVisibilityChanged, tree,
+            [&](Index, const QVariantList& counts) { updates = counts; });
+        int component_updates = 0;
+        const auto overall = QObject::connect(viewport, &QRenderWindow::componentVisibilityChanged, tree,
+            [&] { ++component_updates; });
+        const auto disconnect = qScopeGuard([&] {
+            QObject::disconnect(connection);
+            QObject::disconnect(reply);
+            QObject::disconnect(overall);
+        });
         QQuickItem* delegate = nullptr;
         REQUIRE(QMetaObject::invokeMethod(view, "itemAtIndex",
             Q_RETURN_ARG(QQuickItem*, delegate), Q_ARG(QModelIndex, index)));
@@ -276,14 +286,21 @@ TEST_CASE("Actual QML batches cells from the tree eye and retains counts and exp
         }
         clickItem(host, *eye);
         CHECK(requests == 1);
+        CHECK(component_updates == (full_update ? 1 : 0));
+        REQUIRE(updates.size() == 3);
+        for (int i = 0; i < 3; ++i)
+            CHECK(updates[i].isValid() == (full_update || i + 1 == dimension));
     };
 
+    // 清空 2D 隐藏计数时，保留 3D 已有的隐藏结果。
+    request(volumes, 3, -1, false);
     request(triangle, 2, 5, false);
     CHECK(tree->data(faces, TreeModel::VisibilityStateRole).toInt() == Qt::PartiallyChecked);
     request(faces, 2, -1, true);
+    CHECK(tree->data(faces, TreeModel::VisibilityStateRole).toInt() == Qt::Checked);
+    CHECK(tree->data(volumes, TreeModel::VisibilityStateRole).toInt() == Qt::Unchecked);
     request(faces, 2, -1, false);
     request(edges, 1, -1, false);
-    request(volumes, 3, -1, false);
     CHECK(tree->data(mesh_index, TreeModel::VisibilityStateRole).toInt() == Qt::Unchecked);
     CHECK(tree->data(mesh_index, TreeModel::NumberRole).toInt() == 4);
 
@@ -295,9 +312,13 @@ TEST_CASE("Actual QML batches cells from the tree eye and retains counts and exp
     CHECK(retained_triangle == triangle);
     CHECK(tree->data(triangle, TreeModel::NumberRole).toInt() == 1);
 
+    // 先恢复所有单元，确保整体关闭后只打开三角形会重新隐藏其他维度。
+    viewport->setMeshVisibility(id, true);
     viewport->setMeshVisibility(id, false);
     CHECK(tree->data(mesh_index, TreeModel::VisibilityStateRole).toInt() == Qt::Unchecked);
-    request(triangle, 2, 5, true);
+    request(triangle, 2, 5, true, true);
+    CHECK(tree->data(edges, TreeModel::VisibilityStateRole).toInt() == Qt::Unchecked);
+    CHECK(tree->data(volumes, TreeModel::VisibilityStateRole).toInt() == Qt::Unchecked);
     CHECK(tree->data(mesh_index, TreeModel::VisibilityStateRole).toInt() == Qt::PartiallyChecked);
 }
 

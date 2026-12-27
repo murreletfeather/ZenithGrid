@@ -316,6 +316,18 @@ TEST_CASE("Closing a mesh preserves selection on other meshes", "[visibility][no
     item.setMeshVisibility(a, false);
     viewport.flush();
 
+    QVariantList updates;
+    const auto connection = QObject::connect(&item, &QRenderWindow::meshCellVisibilityChanged, &item,
+        [&](Index id, const QVariantList& counts) {
+            if (id == b)
+                updates = counts;
+        });
+    int component_updates = 0;
+    const auto overall = QObject::connect(&item, &QRenderWindow::componentVisibilityChanged, &item,
+        [&](Index id) {
+            if (id == b)
+                ++component_updates;
+        });
     AttributeOperator attributes(actor_b.get());
     if (preselect_b) {
         const auto cell_count = [&] {
@@ -343,6 +355,14 @@ TEST_CASE("Closing a mesh preserves selection on other meshes", "[visibility][no
         CHECK(mapper->GetInput()->GetNumberOfCells() == 0);
     }
 
+    // 手动隐藏只更新所选维度，隔离则同时更新边、面和体。
+    QObject::disconnect(connection);
+    QObject::disconnect(overall);
+    CHECK(component_updates == (preselect_b ? 0 : 1));
+    REQUIRE(updates.size() == 3);
+    CHECK(updates[0].isValid() == !preselect_b);
+    CHECK(updates[1].isValid() == (!preselect_b || faces));
+    CHECK(updates[2].isValid() == (!preselect_b || !faces));
     CHECK(highlight_count() == 0);
 }
 
@@ -516,6 +536,24 @@ TEST_CASE("Viewport mesh type visibility clears selection when outputs are rebui
         attributes.getFaceMapper()->Update();
         CHECK(attributes.getEdgeMapper()->GetInput()->GetNumberOfCells() == 1);
         CHECK(attributes.getFaceMapper()->GetInput()->GetNumberOfCells() == 0);
+    }
+
+    SECTION("restoring selected faces on a closed mesh reports all dimensions")
+    {
+        viewport.item.setSelectMode("Face");
+        pick(0.5, 0.5);
+        REQUIRE(selectionIds() == std::vector<Index> { 0 });
+
+        // 整体关闭后，渲染队列尚未清理选区时仍能执行显示选中面。
+        viewport.item.setMeshVisibility(component_id, false);
+        QVariantList updates;
+        const auto connection = QObject::connect(&viewport.item, &QRenderWindow::meshCellVisibilityChanged, &viewport.item,
+            [&](Index, const QVariantList& counts) { updates = counts; });
+        viewport.item.showSelectedFaces();
+        QObject::disconnect(connection);
+        REQUIRE(updates.size() == 3);
+        for (const auto& counts : updates)
+            CHECK(counts.isValid());
     }
 
     SECTION("closing 1D clears component selection and a repeated request keeps a new selection") {

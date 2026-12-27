@@ -488,8 +488,11 @@ bool MeshPipelineData::setHiddenIds(std::vector<vtkIdType>& hidden, std::vector<
         return false;
     hidden = std::move(ids);
     dirty_ = true;
-    if (&hidden == &hidden_solid_ids_)
+    if (&hidden == &hidden_solid_ids_) {
         visible_solids_cache_ = nullptr;
+        if (prepared_)
+            prepared_->solid_internal_edges = nullptr;
+    }
     return true;
 }
 
@@ -837,16 +840,12 @@ void MeshPipelineData::rebuildOutputs()
     surface->SetInputData(solids);
     surface->Update();
 
-    // 线框只依赖源网格和隐藏体，面、边、裁剪及标量范围变化均可沿用缓存。
+    // 体显隐变化已在 setHiddenIds 中清空线框，同一源网格可复用剩余缓存。
     auto next = std::make_shared<MeshDataSnapshot>();
-    if (prepared_ && prepared_->solid_internal_edges && prepared_->source == source_
-        && prepared_->hidden_solid_ids == hidden_solid_ids_)
+    if (prepared_ && prepared_->source == source_)
         next->solid_internal_edges = prepared_->solid_internal_edges;
     prepared_ = std::move(next);
     prepared_->source = source_;
-    prepared_->hidden_edge_ids = hidden_edge_ids_;
-    prepared_->hidden_face_ids = hidden_face_ids_;
-    prepared_->hidden_solid_ids = hidden_solid_ids_;
     prepared_->elements_isolated = elements_isolated_;
     prepared_->clip = clip_;
     prepared_->model_data = model_data_;
@@ -900,6 +899,10 @@ std::shared_ptr<const MeshDataSnapshot> MeshPipelineData::createSnapshot(MeshRen
         prepared_->solid_internal_edges = publishPolyData(extractor->GetOutput());
     }
     auto snapshot = std::make_shared<MeshDataSnapshot>(*prepared_);
+    // 只在发布时复制隐藏 ID，后续显隐操作不会改写已发布的快照。
+    snapshot->hidden_edge_ids = hidden_edge_ids_;
+    snapshot->hidden_face_ids = hidden_face_ids_;
+    snapshot->hidden_solid_ids = hidden_solid_ids_;
     snapshot->mesh_outputs_rebuilt = mesh_outputs_rebuilt;
     snapshot->generation = generation_;
     snapshot->revision = ++revision_;

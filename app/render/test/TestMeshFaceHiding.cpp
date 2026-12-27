@@ -396,13 +396,18 @@ TEST_CASE("Mesh reload clears hidden original cell IDs in every dimension", "[me
     // 重复隐藏和无匹配操作都不应触发下一次重建。
     CHECK_FALSE(data.setCellTypeVisibility(2, VTK_TRIANGLE, false));
     CHECK_FALSE(data.setCellTypeVisibility(3, VTK_PYRAMID, true));
-    CHECK_FALSE(data.createSnapshot()->mesh_outputs_rebuilt);
+    const auto repeated = data.createSnapshot();
+    CHECK_FALSE(repeated->mesh_outputs_rebuilt);
 
     data.loadModelData(MakeMeshDataVtk(mesh));
     const auto reloaded = data.createSnapshot();
     CHECK(reloaded->hidden_edge_ids.empty());
     CHECK(reloaded->hidden_face_ids.empty());
     CHECK(reloaded->hidden_solid_ids.empty());
+    // 复用网格输出时发布的快照也要独立保留旧的边、面、体 ID。
+    CHECK(repeated->hidden_edge_ids == hidden->hidden_edge_ids);
+    CHECK(repeated->hidden_face_ids == hidden->hidden_face_ids);
+    CHECK(repeated->hidden_solid_ids == hidden->hidden_solid_ids);
     CHECK(reloaded->visible_edges->GetNumberOfCells() == original->visible_edges->GetNumberOfCells());
     CHECK(faceIdValues(reloaded->visible_faces) == faceIdValues(original->visible_faces));
     CHECK(reloaded->solid_surface->GetNumberOfCells() == original->solid_surface->GetNumberOfCells());
@@ -1466,6 +1471,16 @@ TEST_CASE("MeshPipelineData reuses immutable internal edges until source reload"
     edges->GetPoint(0, retained_point);
     CHECK(retained_point[0] == first_point[0]);
     CHECK(edges->GetNumberOfCells() == original_edge_count);
+
+    // 两次发布之间隐藏再恢复同一体，旧线框已失效，仅切回内部线框模式时重新生成。
+    REQUIRE(data.hideSolids({ 0 }));
+    data.showAllSolids();
+    CHECK_FALSE(data.createSnapshot()->solid_internal_edges);
+    const auto regenerated = data.createSnapshot(MeshRenderStyle::WireframeInternal);
+    REQUIRE(regenerated->solid_internal_edges);
+    CHECK_FALSE(regenerated->mesh_outputs_rebuilt);
+    CHECK(regenerated->solid_internal_edges != reloaded->solid_internal_edges);
+    CHECK(regenerated->solid_internal_edges->GetNumberOfCells() == original_edge_count);
 }
 
 //! @brief 体箭头跟随可见体更新，保留已应用的比例与内部线框样式。
