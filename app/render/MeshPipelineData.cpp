@@ -56,6 +56,7 @@ std::vector<vtkIdType> validCellIds(const std::vector<vtkIdType>& ids, vtkIdType
 std::vector<vtkIdType> complementCellIds(vtkIdType count, const std::vector<vtkIdType>& ids)
 {
     std::vector<vtkIdType> result;
+    result.reserve(static_cast<std::size_t>(count) - ids.size());
     auto included = ids.begin();
     for (vtkIdType id = 0; id < count; ++id) {
         if (included != ids.end() && *included == id)
@@ -507,6 +508,17 @@ bool MeshPipelineData::setCellTypeVisibility(int dimension, int type, bool visib
     const std::array<std::vector<vtkIdType>*, 3> hidden { &hidden_edge_ids_, &hidden_face_ids_, &hidden_solid_ids_ };
     const auto target = static_cast<std::size_t>(dimension - 1);
     auto& cells = *original[target];
+    const bool restore_mesh = visible && !visible_;
+    // 整组显隐直接替换隐藏集合。整体关闭后局部恢复还需处理其他维度。
+    if (type == -1 && !restore_mesh) {
+        if (visible)
+            return setHiddenIds(*hidden[target], { });
+        const auto count = cells.GetNumberOfCells();
+        if (hidden[target]->size() == static_cast<std::size_t>(count))
+            return false;
+        return setHiddenIds(*hidden[target], complementCellIds(count, { }));
+    }
+
     std::vector<vtkIdType> matches;
     // 在原始数据中匹配，显示命令也能命中先前已被隐藏的单元。
     for (vtkIdType id = 0; id < cells.GetNumberOfCells(); ++id) {
@@ -517,7 +529,7 @@ bool MeshPipelineData::setCellTypeVisibility(int dimension, int type, bool visib
         return false;
 
     // 整网格关闭后局部显示，仅恢复本次匹配的单元。
-    if (visible && !visible_) {
+    if (restore_mesh) {
         const std::vector<vtkIdType> none;
         for (std::size_t i = 0; i < original.size(); ++i)
             setHiddenIds(*hidden[i], complementCellIds(original[i]->GetNumberOfCells(), i == target ? matches : none));

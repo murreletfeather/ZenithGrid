@@ -613,6 +613,45 @@ TEST_CASE("Cell vector filtering preserves precision and overall visibility", "[
     CHECK(attribute.getGlyph3DMapper()->GetNumberOfInputConnections(0) == 0);
 }
 
+//! @brief 整组显隐只替换目标维度的隐藏记录，整体关闭后只恢复指定维度。
+TEST_CASE("Whole dimension visibility replaces only the targeted hidden IDs", "[mesh-types]")
+{
+    auto mesh = MakeMeshData();
+    MeshPipelineData data;
+    data.loadModelData(MakeMeshDataVtk(mesh));
+    for (int dimension : { 1, 2, 3 }) {
+        CAPTURE(dimension);
+        data.setVisibility(false);
+        REQUIRE(data.setCellTypeVisibility(dimension, -1, true));
+        const auto only = data.createSnapshot();
+        CHECK(only->visible);
+        CHECK(only->hidden_edge_ids.size() == (dimension == 1 ? 0 : mesh.edge_vertices_.size() / 2));
+        CHECK(only->hidden_face_ids.size() == (dimension == 2 ? 0 : 5));
+        CHECK(only->hidden_solid_ids.size() == (dimension == 3 ? 0 : 2));
+
+        // 已经手动隐藏的面、体应被整组覆盖，重复请求不触发重建。
+        if (dimension == 2)
+            REQUIRE(data.hideFaces({ 1 }));
+        if (dimension == 3)
+            REQUIRE(data.hideSolids({ 0 }));
+        REQUIRE(data.setCellTypeVisibility(dimension, -1, false));
+        const auto hidden = data.createSnapshot();
+        CHECK(hidden->hidden_edge_ids.size() == mesh.edge_vertices_.size() / 2);
+        CHECK(hidden->hidden_face_ids == std::vector<vtkIdType> { 0, 1, 2, 3, 4 });
+        CHECK(hidden->hidden_solid_ids == std::vector<vtkIdType> { 0, 1 });
+        CHECK_FALSE(data.setCellTypeVisibility(dimension, -1, false));
+        CHECK_FALSE(data.createSnapshot()->mesh_outputs_rebuilt);
+
+        REQUIRE(data.setCellTypeVisibility(dimension, -1, true));
+        const auto shown = data.createSnapshot();
+        CHECK(shown->hidden_edge_ids == only->hidden_edge_ids);
+        CHECK(shown->hidden_face_ids == only->hidden_face_ids);
+        CHECK(shown->hidden_solid_ids == only->hidden_solid_ids);
+        CHECK_FALSE(data.setCellTypeVisibility(dimension, -1, true));
+        CHECK_FALSE(data.createSnapshot()->mesh_outputs_rebuilt);
+    }
+}
+
 TEST_CASE("Tree batches and viewport face commands share hidden original IDs", "[mesh-types]")
 {
     auto mesh = MakeMeshData();
