@@ -578,6 +578,24 @@ TEST_CASE("Viewport mesh type visibility clears selection when outputs are rebui
         CHECK(findHighlight(2));
     }
 
+    SECTION("isolated independent edges can only be picked after reopening 1D")
+    {
+        viewport.item.setSelectMode("Face");
+        pick(0.5, 0.5);
+        REQUIRE(selectionIds() == std::vector<Index> { 0 });
+        viewport.item.isolateSelectedFaces();
+        viewport.flush();
+        QCoreApplication::processEvents();
+
+        // 独立边不在隔离结果内，即使样式允许画线也不能命中。
+        viewport.item.setSelectMode("Edge");
+        pick(3.0, 1.0);
+        CHECK(selectionIds().empty());
+        setTypeVisible(1, -1, true);
+        pick(3.0, 1.0);
+        CHECK(selectionIds().size() == 1);
+    }
+
     SECTION("closing 1D clears point or edge selection") {
         bool points = false;
         SECTION("point selection") { points = true; }

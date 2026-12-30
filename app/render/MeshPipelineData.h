@@ -47,15 +47,11 @@ struct MeshDataSnapshot {
     /** @brief 本次生成快照时是否重建可见网格输出；缓存重放不依据此标记。 */
     bool mesh_outputs_rebuilt { false };
     bool visible { true };
-    // 隐藏列表按各维度的原始单元 ID 排序。
-    std::vector<vtkIdType> hidden_edge_ids;
-    std::vector<vtkIdType> hidden_face_ids;
-    std::vector<vtkIdType> hidden_solid_ids;
 
     /** @brief 切换到带内部线样式时，当前网格是否需要补算线框。 */
     bool needsInternalEdges() const;
-    /** @brief 全场景元素隔离时，只绘制并拾取保留单元。 */
-    bool elements_isolated { false }; // TODO：绘制和拾取改为依据最终显隐后，与管线中的隔离标记一并移除。
+    /** @brief 隔离期间内部线框改用体表面线，并暂停显示拓扑诊断。 */
+    bool elements_isolated { false }; // TODO：内部线框和拓扑诊断都改用最终显隐结果后，移除快照中的隔离标记。
     MeshClipPlane clip;
     std::optional<ScalarDisplayConfig> scalar_config;
     std::shared_ptr<const MeshData> source;
@@ -89,6 +85,8 @@ public:
     std::map<int, Index> hiddenCellTypeCounts(int dimension) const;
     /** @brief 查询数据侧整体网格开关。 */
     bool isVisibilityEnabled() const { return visible_; }
+    /** @brief 查询数据侧整体网格开关，供单线程调用者使用。 */
+    bool isVisible() const { return visible_; }
     /** @brief 隐藏有效的原始面 ID，返回显隐是否变化。 */
     bool hideFaces(const std::vector<vtkIdType>& face_ids);
     /** @brief 恢复指定原始面；整体关闭时仅显示指定面，返回显隐是否变化。 */
@@ -99,7 +97,8 @@ public:
     void showAllFaces();
     /** @brief 隐藏有效的原始体 ID，累积并去重；与面隐藏状态相互独立。
      *  “有效”指 0 <= id < solid_data_ 单元数；因该网格位置下标与原始体 ID 恒等，
-     *  越界 id 被静默忽略，返回隐藏集合是否变化。 */
+     *  越界 id 被静默忽略。调用方必须传原始体 ID，不能传渲染后下标。
+     *  @return 隐藏集合是否发生变化。 */
     bool hideSolids(const std::vector<vtkIdType>& solid_ids);
     /** @brief 仅保留指定原始体，隐藏其余所有体；与面隔离相互独立。
      *  隐藏集为“全部单元下标 − 传入 id”；传入 id 全部越界时结果为隐藏全部体。 */
@@ -155,7 +154,7 @@ private:
     std::map<std::string, std::optional<std::array<double, 2>>> scalar_ranges_;
     std::optional<ScalarDisplayConfig> scalar_config_;
     bool visible_ { true };
-    bool elements_isolated_ { false }; // TODO：隐藏和隔离统一写入最终显隐，独立边、箭头、诊断和线框按显隐输出后移除。
+    bool elements_isolated_ { false }; // TODO：内部线框和拓扑诊断不再依赖隔离状态后，移除该标记及其快照回传。
     bool dirty_ { true };
     std::uint64_t generation_ { };
     std::uint64_t revision_ { };

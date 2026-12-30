@@ -911,10 +911,6 @@ std::shared_ptr<const MeshDataSnapshot> MeshPipelineData::createSnapshot(MeshRen
         prepared_->solid_internal_edges = publishPolyData(extractor->GetOutput());
     }
     auto snapshot = std::make_shared<MeshDataSnapshot>(*prepared_);
-    // 只在发布时复制隐藏 ID，后续显隐操作不会改写已发布的快照。
-    snapshot->hidden_edge_ids = hidden_edge_ids_;
-    snapshot->hidden_face_ids = hidden_face_ids_;
-    snapshot->hidden_solid_ids = hidden_solid_ids_;
     snapshot->mesh_outputs_rebuilt = mesh_outputs_rebuilt;
     snapshot->generation = generation_;
     snapshot->revision = ++revision_;

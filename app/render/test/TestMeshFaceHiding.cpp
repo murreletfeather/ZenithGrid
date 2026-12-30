@@ -216,6 +216,9 @@ TEST_CASE("EdgeSelectorHighlight preserves point identity after solid type filte
 TEST_CASE("Independent edge visibility preserves face and solid outlines", "[mesh-types]")
 {
     auto mesh = makeAttributeMesh();
+    auto& edge_range = mesh.edge_attributes_["e_range_1"];
+    edge_range.assign(mesh.edge_vertices_.size() / 2, 0.0);
+    edge_range[12] = 1.0;
     MeshPipelineData data;
     data.loadModelData(MakeMeshDataVtk(mesh));
     vtkNew<vtkRenderer> renderer;
@@ -233,6 +236,17 @@ TEST_CASE("Independent edge visibility preserves face and solid outlines", "[mes
     glyph->Update();
     const auto all_arrows = glyph->GetInput()->GetNumberOfPoints();
     REQUIRE(all_arrows > 0);
+
+    // 范围只保留独立边 12。用原始端点的中点验证过滤后没有错用第一条边。
+    data.setScalarConfig(ScalarDisplayConfig { "e_range_1", { }, std::array { 1.0, 1.0 } });
+    actor->applyDataSnapshot(data.createSnapshot());
+    auto* edge_glyph = vtkGlyph3D::SafeDownCast(glyph->GetInputAlgorithm());
+    REQUIRE(edge_glyph);
+    auto* one_edge = vtkPolyData::SafeDownCast(edge_glyph->GetInput());
+    REQUIRE(one_edge);
+    REQUIRE(one_edge->GetNumberOfPoints() == 1);
+    CHECK(one_edge->GetPoint(0)[1] == 1.5);
+    data.setScalarConfig(std::nullopt);
 
     // 关闭 1D 只隐藏独立边和边向量，面、体仍沿用原来的轮廓。
     data.setCellTypeVisibility(1, -1, false);
@@ -261,7 +275,8 @@ TEST_CASE("Independent edge visibility preserves face and solid outlines", "[mes
     // 视口隔离也写入独立边 ID，树的 1D 眼睛可以恢复边和向量。
     data.isolateElements({ 0 }, {});
     actor->applyDataSnapshot(data.createSnapshot());
-    CHECK_FALSE(op.getEdgeActor().GetVisibility());
+    CHECK(op.getEdgeActor().GetVisibility());
+    CHECK(attributes.getEdgeMapper()->GetInput()->GetNumberOfLines() == 0);
     glyph->Update();
     CHECK(glyph->GetInput()->GetNumberOfPoints() == 0);
     // 1D 恢复时裁剪仍可能滤掉全部边；取消裁剪后应重新绘制。
@@ -306,11 +321,106 @@ TEST_CASE("Independent edge visibility preserves face and solid outlines", "[mes
     data.loadModelData(MakeMeshDataVtk(mesh));
     const auto reloaded = data.createSnapshot();
     actor->applyDataSnapshot(reloaded);
-    CHECK(reloaded->hidden_edge_ids.empty());
+    CHECK(data.hiddenCellTypeCounts(1).empty());
     CHECK(reloaded->visible_edges->GetNumberOfLines() == original->visible_edges->GetNumberOfLines());
     REQUIRE(glyph->GetNumberOfInputConnections(0) == 1);
     glyph->Update();
     CHECK(glyph->GetInput()->GetNumberOfPoints() == all_arrows);
+}
+
+//! @brief 裁剪和隔离保留相同单元时，各域箭头共用相同输入。全裁剪后没有残留箭头。
+TEST_CASE("Vector inputs follow retained points and cells across clipping and isolation", "[mesh-types][visibility]")
+{
+    auto mesh = makeAttributeMesh();
+    const std::pair<const char*, int> cases[] = {
+        { "v_isolation_vector_3", 6 }, { "e_isolation_vector_3", 9 },
+        { "f_isolation_vector_3", 2 }, { "s_isolation_vector_3", 1 }
+    };
+    for (const auto& [name, count] : cases) {
+        CAPTURE(name);
+        MeshPipelineData data;
+        data.loadModelData(MakeMeshDataVtk(mesh));
+        vtkNew<vtkRenderer> renderer;
+        MeshActor actor(renderer);
+        actor.applyDataSnapshot(data.createSnapshot());
+        actor.setRenderStrategy(std::make_unique<AttriRenderStrategyVector>());
+        actor.renderAttribute(name, { { "glyph_scale", 0.25 } });
+        auto* mapper = AttributeOperator(&actor).getGlyph3DMapper();
+        auto* glyph = vtkGlyph3D::SafeDownCast(mapper->GetInputAlgorithm());
+        REQUIRE(glyph);
+        auto* original = vtkPolyData::SafeDownCast(glyph->GetInput());
+        REQUIRE(original);
+        const auto original_count = original->GetNumberOfPoints();
+        REQUIRE(original_count > count);
+
+        // 只保留楔体一侧的网格，隔离同一批单元并恢复独立边不应重复生成箭头。
+        MeshClipPlane clip { true, { 2.75, 0, 0 }, { -1, 0, 0 } };
+        data.setClipPlane(clip);
+        actor.applyDataSnapshot(data.createSnapshot());
+        const vtkSmartPointer<vtkPolyData> clipped = vtkPolyData::SafeDownCast(glyph->GetInput());
+        REQUIRE(clipped);
+        CHECK(clipped->GetNumberOfPoints() == count);
+        CHECK(clipped->GetBounds()[0] >= 2.75);
+        data.isolateElements({ 1, 2 }, { 1 });
+        REQUIRE(data.setCellTypeVisibility(1, -1, true));
+        actor.applyDataSnapshot(data.createSnapshot());
+        CHECK(glyph->GetInput() == clipped.GetPointer());
+        data.restoreElements();
+        actor.applyDataSnapshot(data.createSnapshot());
+        CHECK(glyph->GetInput() == clipped.GetPointer());
+
+        clip.origin = { 10, 0, 0 };
+        data.setClipPlane(clip);
+        actor.applyDataSnapshot(data.createSnapshot());
+        mapper->Update();
+        CHECK(mapper->GetInput()->GetNumberOfCells() == 0);
+        data.setClipPlane(nullptr);
+        actor.applyDataSnapshot(data.createSnapshot());
+        auto* restored = vtkPolyData::SafeDownCast(glyph->GetInput());
+        REQUIRE(restored);
+        CHECK(restored->GetNumberOfPoints() == original_count);
+        CHECK(glyph->GetScaleFactor() == 0.25);
+    }
+}
+
+//! @brief 显示范围切换到同样数量的其他面时，按原始 ID 而非数量更新中心和向量。
+TEST_CASE("Face vectors follow retained IDs across equal sized scalar ranges", "[mesh-types][scalar-range]")
+{
+    auto mesh = makeAttributeMesh();
+    mesh.face_attributes_["f_isolation_scalar_1"] = { 0, 1, 2, 3, 4 };
+    for (int i = 0; i < 5; ++i)
+        mesh.face_attributes_["f_isolation_vector_3"][3 * i] = i + 1;
+    MeshPipelineData data;
+    data.loadModelData(MakeMeshDataVtk(mesh));
+    vtkNew<vtkRenderer> renderer;
+    MeshActor actor(renderer);
+    actor.applyDataSnapshot(data.createSnapshot());
+    actor.setRenderStrategy(std::make_unique<AttriRenderStrategyVector>());
+    actor.renderAttribute("f_isolation_vector_3", { });
+    AttributeOperator attributes(&actor);
+    auto* glyph = vtkGlyph3D::SafeDownCast(attributes.getGlyph3DMapper()->GetInputAlgorithm());
+    REQUIRE(glyph);
+    const auto all = attributes.getFaceGlyphInput("f_isolation_vector_3");
+    REQUIRE(all);
+    REQUIRE(all->GetPointData()->GetVectors() == attributes.getFaceCellData()->GetArray("f_isolation_vector_3"));
+    for (int first : { 0, 1 }) {
+        data.setScalarConfig(ScalarDisplayConfig { .attribute = "f_isolation_scalar_1",
+            .display = std::array { double(first), double(first + 1) } });
+        actor.applyDataSnapshot(data.createSnapshot());
+        auto* input = vtkPolyData::SafeDownCast(glyph->GetInput());
+        REQUIRE(input);
+        REQUIRE(input->GetNumberOfPoints() == 2);
+        for (int i = 0; i < 2; ++i) {
+            CHECK(input->GetPointData()->GetVectors()->GetComponent(i, 0) == first + i + 1);
+            CHECK(input->GetPoint(i)[0] == all->GetPoint(first + i)[0]);
+        }
+    }
+    // 逐面隐藏得到相同的两个面时，保留当前输入。
+    const vtkSmartPointer<vtkDataObject> retained = glyph->GetInput();
+    data.setScalarConfig(std::nullopt);
+    REQUIRE(data.hideFaces({ 0, 3, 4 }));
+    actor.applyDataSnapshot(data.createSnapshot());
+    CHECK(glyph->GetInput() == retained.GetPointer());
 }
 
 TEST_CASE("Other 2D records use their own filter and leave independent edges alone", "[mesh-types]")
@@ -339,6 +449,9 @@ TEST_CASE("Other 2D records use their own filter and leave independent edges alo
     mapper->Update();
     const auto arrow_cells = mapper->GetInput()->GetNumberOfCells();
     REQUIRE(arrow_cells > 0);
+    auto* glyph = vtkGlyph3D::SafeDownCast(mapper->GetInputAlgorithm());
+    REQUIRE(glyph);
+    const vtkSmartPointer<vtkDataObject> triangle_input = glyph->GetInput();
 
     // 不足三个点的三条记录共用“其他”，三角形和独立边各自保留原始身份。
     data.setCellTypeVisibility(2, VTK_EMPTY_CELL, false);
@@ -346,6 +459,7 @@ TEST_CASE("Other 2D records use their own filter and leave independent edges alo
     CHECK(faceIdValues(snapshot->visible_faces) == std::vector<vtkIdType> { 3 });
     actor.applyDataSnapshot(snapshot);
     mapper->Update();
+    CHECK(glyph->GetInput() == triangle_input.GetPointer());
     CHECK(mapper->GetInput()->GetNumberOfCells() == arrow_cells);
     CHECK(snapshot->visible_edges->GetNumberOfLines() == 1);
     data.setCellTypeVisibility(2, -1, false);
@@ -389,9 +503,9 @@ TEST_CASE("Mesh reload clears hidden original cell IDs in every dimension", "[me
     REQUIRE(data.setCellTypeVisibility(2, VTK_TRIANGLE, false));
     REQUIRE(data.setCellTypeVisibility(3, VTK_WEDGE, false));
     const auto hidden = data.createSnapshot();
-    CHECK(hidden->hidden_edge_ids.size() == mesh.edge_vertices_.size() / 2);
-    CHECK(hidden->hidden_face_ids == std::vector<vtkIdType> { 1, 2, 4 });
-    CHECK(hidden->hidden_solid_ids == std::vector<vtkIdType> { 1 });
+    CHECK(hidden->visible_edges->GetNumberOfCells() == 0);
+    CHECK(faceIdValues(hidden->visible_faces) == std::vector<vtkIdType> { 0, 3 });
+    CHECK(hidden->clipped_solids->GetNumberOfCells() == 1);
 
     // 重复隐藏和无匹配操作都不应触发下一次重建。
     CHECK_FALSE(data.setCellTypeVisibility(2, VTK_TRIANGLE, false));
@@ -401,17 +515,18 @@ TEST_CASE("Mesh reload clears hidden original cell IDs in every dimension", "[me
 
     data.loadModelData(MakeMeshDataVtk(mesh));
     const auto reloaded = data.createSnapshot();
-    CHECK(reloaded->hidden_edge_ids.empty());
-    CHECK(reloaded->hidden_face_ids.empty());
-    CHECK(reloaded->hidden_solid_ids.empty());
-    // 复用网格输出时发布的快照也要独立保留旧的边、面、体 ID。
-    CHECK(repeated->hidden_edge_ids == hidden->hidden_edge_ids);
-    CHECK(repeated->hidden_face_ids == hidden->hidden_face_ids);
-    CHECK(repeated->hidden_solid_ids == hidden->hidden_solid_ids);
+    for (int dimension : { 1, 2, 3 })
+        CHECK(data.hiddenCellTypeCounts(dimension).empty());
+    // 旧快照仍保留重载前的可见单元及原始身份。
+    CHECK(repeated->visible_edges->GetNumberOfCells() == 0);
+    CHECK(faceIdValues(repeated->visible_faces) == std::vector<vtkIdType> { 0, 3 });
+    auto* ids = vtkIdTypeArray::SafeDownCast(repeated->clipped_solids->GetCellData()->GetArray("vtkOriginalCellIds"));
+    REQUIRE(ids);
+    REQUIRE(ids->GetNumberOfValues() == 1);
+    CHECK(ids->GetValue(0) == 0);
     CHECK(reloaded->visible_edges->GetNumberOfCells() == original->visible_edges->GetNumberOfCells());
     CHECK(faceIdValues(reloaded->visible_faces) == faceIdValues(original->visible_faces));
     CHECK(reloaded->solid_surface->GetNumberOfCells() == original->solid_surface->GetNumberOfCells());
-    CHECK(hidden->visible_edges->GetNumberOfCells() == 0);
 }
 
 TEST_CASE("Mesh cell types compose with manual hiding, clipping, IDs and vector display", "[mesh-types]")
@@ -625,9 +740,9 @@ TEST_CASE("Whole dimension visibility replaces only the targeted hidden IDs", "[
         REQUIRE(data.setCellTypeVisibility(dimension, -1, true));
         const auto only = data.createSnapshot();
         CHECK(only->visible);
-        CHECK(only->hidden_edge_ids.size() == (dimension == 1 ? 0 : mesh.edge_vertices_.size() / 2));
-        CHECK(only->hidden_face_ids.size() == (dimension == 2 ? 0 : 5));
-        CHECK(only->hidden_solid_ids.size() == (dimension == 3 ? 0 : 2));
+        CHECK(only->visible_edges->GetNumberOfCells() == (dimension == 1 ? only->original_edges->GetNumberOfCells() : 0));
+        CHECK(only->visible_faces->GetNumberOfCells() == (dimension == 2 ? 5 : 0));
+        CHECK(only->clipped_solids->GetNumberOfCells() == (dimension == 3 ? 2 : 0));
 
         // 已经手动隐藏的面、体应被整组覆盖，重复请求不触发重建。
         if (dimension == 2)
@@ -636,17 +751,17 @@ TEST_CASE("Whole dimension visibility replaces only the targeted hidden IDs", "[
             REQUIRE(data.hideSolids({ 0 }));
         REQUIRE(data.setCellTypeVisibility(dimension, -1, false));
         const auto hidden = data.createSnapshot();
-        CHECK(hidden->hidden_edge_ids.size() == mesh.edge_vertices_.size() / 2);
-        CHECK(hidden->hidden_face_ids == std::vector<vtkIdType> { 0, 1, 2, 3, 4 });
-        CHECK(hidden->hidden_solid_ids == std::vector<vtkIdType> { 0, 1 });
+        CHECK(hidden->visible_edges->GetNumberOfCells() == 0);
+        CHECK(hidden->visible_faces->GetNumberOfCells() == 0);
+        CHECK(hidden->clipped_solids->GetNumberOfCells() == 0);
         CHECK_FALSE(data.setCellTypeVisibility(dimension, -1, false));
         CHECK_FALSE(data.createSnapshot()->mesh_outputs_rebuilt);
 
         REQUIRE(data.setCellTypeVisibility(dimension, -1, true));
         const auto shown = data.createSnapshot();
-        CHECK(shown->hidden_edge_ids == only->hidden_edge_ids);
-        CHECK(shown->hidden_face_ids == only->hidden_face_ids);
-        CHECK(shown->hidden_solid_ids == only->hidden_solid_ids);
+        CHECK(shown->visible_edges->GetNumberOfCells() == only->visible_edges->GetNumberOfCells());
+        CHECK(shown->visible_faces->GetNumberOfCells() == only->visible_faces->GetNumberOfCells());
+        CHECK(shown->clipped_solids->GetNumberOfCells() == only->clipped_solids->GetNumberOfCells());
         CHECK_FALSE(data.setCellTypeVisibility(dimension, -1, true));
         CHECK_FALSE(data.createSnapshot()->mesh_outputs_rebuilt);
     }
@@ -663,7 +778,6 @@ TEST_CASE("Tree batches and viewport face commands share hidden original IDs", "
         REQUIRE(data.hideFaces({ 0, 1 }));
         REQUIRE(data.setCellTypeVisibility(2, VTK_TRIANGLE, true));
         const auto visible = data.createSnapshot();
-        CHECK(visible->hidden_face_ids == std::vector<vtkIdType> { 0 });
         CHECK(faceIdValues(visible->visible_faces) == std::vector<vtkIdType> { 1, 2, 3, 4 });
     }
 
@@ -672,7 +786,6 @@ TEST_CASE("Tree batches and viewport face commands share hidden original IDs", "
         REQUIRE(data.setCellTypeVisibility(2, VTK_TRIANGLE, false));
         REQUIRE(data.showFaces({ 2 }));
         const auto visible = data.createSnapshot();
-        CHECK(visible->hidden_face_ids == std::vector<vtkIdType> { 1, 4 });
         CHECK(faceIdValues(visible->visible_faces) == std::vector<vtkIdType> { 0, 2, 3 });
         CHECK_FALSE(data.showFaces({ 2 }));
         CHECK_FALSE(data.createSnapshot()->mesh_outputs_rebuilt);
@@ -691,9 +804,8 @@ TEST_CASE("Tree batches and viewport face commands share hidden original IDs", "
         CHECK(shown->solid_surface->GetNumberOfCells() == 0);
         data.restoreElements();
         const auto restored = data.createSnapshot();
-        CHECK(restored->hidden_edge_ids.empty());
-        CHECK(restored->hidden_face_ids.empty());
-        CHECK(restored->hidden_solid_ids.empty());
+        for (int dimension : { 1, 2, 3 })
+            CHECK(data.hiddenCellTypeCounts(dimension).empty());
         CHECK(faceIdValues(restored->visible_faces) == std::vector<vtkIdType> { 0, 1, 2, 3, 4 });
         CHECK(restored->visible_edges->GetNumberOfCells() == restored->original_edges->GetNumberOfCells());
         CHECK(restored->solid_surface->GetNumberOfCells() > 0);
@@ -747,9 +859,13 @@ TEST_CASE("Point vectors follow retained cells and keep shared points once", "[m
         return;
     }
 
+    auto* glyph = vtkGlyph3D::SafeDownCast(mapper->GetInputAlgorithm());
+    REQUIRE(glyph);
+    const vtkSmartPointer<vtkDataObject> all_points = glyph->GetInput();
     REQUIRE(data.hideFaces({ 0 }));
     actor->applyDataSnapshot(data.createSnapshot());
     CHECK(values() == std::vector<double> { 1, 2, 3, 4, 5 });
+    CHECK(glyph->GetInput() == all_points.GetPointer());
     REQUIRE(data.setCellTypeVisibility(3, VTK_TETRA, false));
     actor->applyDataSnapshot(data.createSnapshot());
     CHECK(values() == std::vector<double> { 1, 5 });
@@ -759,6 +875,40 @@ TEST_CASE("Point vectors follow retained cells and keep shared points once", "[m
     REQUIRE(data.showFaces({ 0 }));
     actor->applyDataSnapshot(data.createSnapshot());
     CHECK(values() == std::vector<double> { 1, 2, 3 });
+}
+
+//! @brief 四个四面体共用的内部点只生成一个箭头，孤立点和范围外单元独占的点不生成箭头。
+TEST_CASE("Point vectors include interior points of retained volumes", "[mesh-types][scalar-range]")
+{
+    MeshData mesh;
+    mesh.init();
+    mesh.vertex_positions_ = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 },
+        { 0.25, 0.25, 0.25 }, { 2, 2, 2 } };
+    mesh.solid_types_.assign(4, VTK_TETRA);
+    mesh.solid_vertices_ = { 0, 1, 2, 4, 0, 1, 4, 3, 0, 4, 2, 3, 4, 1, 2, 3 };
+    mesh.solid_vertices_offset_ = { 0, 4, 8, 12, 16 };
+    mesh.solid_faces_offset_.assign(5, 0);
+    mesh.solid_attributes_["range"] = { 0, 1, 1, 1 };
+    mesh.vertex_attributes_["vectors"] = { 1, 0, 0, 2, 0, 0, 3, 0, 0, 4, 0, 0, 5, 0, 0, 6, 0, 0 };
+    MeshPipelineData data;
+    data.loadModelData(MakeMeshDataVtk(mesh));
+    vtkNew<vtkRenderer> renderer;
+    MeshActor actor(renderer);
+    actor.applyDataSnapshot(data.createSnapshot());
+    actor.setRenderStrategy(std::make_unique<AttriRenderStrategyVector>());
+    actor.renderAttribute("vectors", { });
+    auto* glyph = vtkGlyph3D::SafeDownCast(AttributeOperator(&actor).getGlyph3DMapper()->GetInputAlgorithm());
+    REQUIRE(glyph);
+    auto* all = vtkPolyData::SafeDownCast(glyph->GetInput());
+    REQUIRE(all);
+    REQUIRE(all->GetNumberOfPoints() == 5);
+    CHECK(all->GetPointData()->GetVectors()->GetComponent(4, 0) == 5);
+    data.setScalarConfig(ScalarDisplayConfig { "range", { }, std::array { 0.0, 0.0 } });
+    actor.applyDataSnapshot(data.createSnapshot());
+    auto* kept = vtkPolyData::SafeDownCast(glyph->GetInput());
+    REQUIRE(kept);
+    REQUIRE(kept->GetNumberOfPoints() == 4);
+    CHECK(kept->GetPointData()->GetVectors()->GetComponent(3, 0) == 5);
 }
 
 TEST_CASE("Scalar coloring uses the first point edge face or solid attribute by name", "[scalar-range]")
@@ -1561,7 +1711,7 @@ TEST_CASE("Solid vectors and isolated wireframe follow retained cells", "[visibi
     actor->applyDataSnapshot(isolated);
     REQUIRE(isolated->solid_surface->GetNumberOfCells() > 0);
     CHECK(glyph_input()->GetNumberOfPoints() == 1);
-    CHECK_FALSE(select_op.getEdgeActor().GetVisibility());
+    CHECK(attributes.getEdgeMapper()->GetInput()->GetNumberOfLines() == 0);
     CHECK(attributes.getSolidMapper()->GetInput()->GetNumberOfCells() == isolated->solid_surface->GetNumberOfCells());
 
     data.isolateElements({ 0 }, {});

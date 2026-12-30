@@ -179,7 +179,7 @@ TEST_CASE("MeshPipelineData solid visibility preserves snapshots and reuses unch
     CHECK_FALSE(hidden->mesh_outputs_rebuilt);
     CHECK(hidden->solid_surface == surface->solid_surface);
     CHECK_FALSE(surface->solid_internal_edges);
-    CHECK(hidden->hidden_solid_ids == std::vector<vtkIdType> { 0 });
+    CHECK(solidIdValues(hidden->clipped_solids) == std::vector<vtkIdType> { 1 });
     // 手动隐藏后再隐藏相同类型，须沿用原始体 ID 与可见体缓存。
     CHECK_FALSE(data.setCellTypeVisibility(3, original->original_solids->GetCellType(0), false));
     const auto repeated = data.createSnapshot();

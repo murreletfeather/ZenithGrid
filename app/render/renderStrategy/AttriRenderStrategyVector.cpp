@@ -1,15 +1,23 @@
 #include "AttriRenderStrategyVector.h"
+#include <algorithm>
+#include <ranges>
+#include <span>
+#include <spdlog/spdlog.h>
 #include <vtkActor.h>
 #include <vtkAlgorithmOutput.h>
 #include <vtkArrowSource.h>
 #include <vtkCellData.h>
 #include <vtkDataArray.h>
+#include <vtkDataSet.h>
+#include <vtkDataSetAttributes.h>
 #include <vtkGlyph3D.h>
+#include <vtkIdTypeArray.h>
 #include <vtkPointData.h>
 #include <vtkPolyData.h>
 #include <vtkPolyDataMapper.h>
 #include <vtkProperty.h>
-#include <spdlog/spdlog.h>
+#include <vtkUnsignedCharArray.h>
+#include <vtkUnstructuredGrid.h>
 
 namespace {
 // 向量 glyph 只能使用 3 分量数组，提前拦截标量属性以避免触发 VTK OutputWindow。
@@ -26,6 +34,38 @@ bool isValidVectorArray(vtkDataArray* array, const std::string& attr_name)
         "Attribute {} has {} component(s), vector rendering requires 3 components. Use scalar mode for scalar attributes.",
         attr_name, component_count);
     return false;
+}
+
+/** @brief 比较真正参与绘制的原始单元 ID。过滤后的单元数量相同，身份仍可能不同。 */
+bool glyphCellsChanged(vtkDataSet& before, vtkDataSet& after, const char* name)
+{
+    // 未重建网格时，两个快照直接共用同一份输出。
+    if (&before == &after)
+        return false;
+
+    const auto ids = [name](vtkDataSet& data) -> std::span<const vtkIdType> {
+        auto* array = vtkIdTypeArray::SafeDownCast(data.GetCellData()->GetArray(name));
+        const auto count = data.GetNumberOfCells();
+        if (!count || !array || array->GetNumberOfValues() != count)
+            return { };
+        return { array->GetPointer(0), static_cast<std::size_t>(count) };
+    };
+    const auto before_ids = ids(before);
+    const auto after_ids = ids(after);
+    auto* before_ghosts = before.GetCellGhostArray();
+    auto* after_ghosts = after.GetCellGhostArray();
+    if (before_ids.data() == after_ids.data() && before_ids.size() == after_ids.size() && before_ghosts == after_ghosts)
+        return false;
+    if (!before_ghosts && !after_ghosts)
+        return !std::ranges::equal(before_ids, after_ids);
+
+    // 退化记录可能随过滤增减，只比较真正生成箭头的行，不额外复制 ID。
+    const auto retained = [](std::span<const vtkIdType> values, vtkUnsignedCharArray* ghosts) {
+        return std::views::iota(std::size_t { 0 }, values.size())
+            | std::views::filter([ghosts](auto i) { return !ghosts || !(ghosts->GetValue(i) & vtkDataSetAttributes::HIDDENCELL); })
+            | std::views::transform([values](auto i) { return values[i]; });
+    };
+    return !std::ranges::equal(retained(before_ids, before_ghosts), retained(after_ids, after_ghosts));
 }
 }
 
@@ -108,49 +148,20 @@ void AttriRenderStrategyVector::refreshInput(AttributeOperator op, const MeshDat
         return;
     }
 
-    if (glyphInputChanged(op, previous, current))
+    if (glyphInputChanged(previous, current))
         setGlyphInput(op, *glyph);
 }
 
-bool AttriRenderStrategyVector::glyphInputChanged(AttributeOperator& op,
-    const MeshDataSnapshot& previous, const MeshDataSnapshot& current) const
+bool AttriRenderStrategyVector::glyphInputChanged(const MeshDataSnapshot& previous, const MeshDataSnapshot& current) const
 {
-    const auto& before_clip = previous.clip;
-    const auto& after_clip = current.clip;
-    const bool clip_changed = before_clip.enabled != after_clip.enabled
-        || (after_clip.enabled && (before_clip.origin != after_clip.origin || before_clip.normal != after_clip.normal));
-    const auto range_changed = [&] {
-        const auto& before = previous.scalar_config;
-        const auto& after = current.scalar_config;
-        const auto before_range = before ? before->display : std::nullopt;
-        const auto after_range = after ? after->display : std::nullopt;
-        // 聚焦显示范围，颜色映射变化不重建箭头。
-        if (before_range == after_range && (!after_range || before->attribute == after->attribute))
-            return false;
-        const auto affects = [&](const auto& config) {
-            if (!config || !config->display)
-                return false;
-            if (domain_ == ElementType::VERTEX)
-                return true; // 隔离时点向量取边、面、体输出的点并集。
-            return findScalarAttribute(config->attribute, op.getFacePointData(), op.getEdgeCellData(),
-                       op.getFaceCellData(), op.getSolidCellData()).type == domain_;
-        };
-        return affects(before) || affects(after);
-    };
+    if (domain_ == ElementType::VERTEX)
+        return previous.selectable_points != current.selectable_points && *previous.selectable_points != *current.selectable_points;
 
-    if (domain_ == ElementType::SOLID)
-        return previous.hidden_solid_ids != current.hidden_solid_ids || clip_changed || range_changed();
-
-    // 隔离期间，点、边、面箭头都依赖裁剪和范围筛选后的输出。
-    if (previous.elements_isolated != current.elements_isolated
-        || (current.elements_isolated && (clip_changed || range_changed())))
-        return true;
-    if (domain_ == ElementType::EDGE)
-        return previous.hidden_edge_ids != current.hidden_edge_ids;
     if (domain_ == ElementType::FACE)
-        return previous.hidden_face_ids != current.hidden_face_ids;
-    return previous.hidden_edge_ids != current.hidden_edge_ids || previous.hidden_face_ids != current.hidden_face_ids
-        || previous.hidden_solid_ids != current.hidden_solid_ids;
+        return glyphCellsChanged(*previous.visible_faces, *current.visible_faces, "PrecessFaceIds");
+    if (domain_ == ElementType::EDGE)
+        return glyphCellsChanged(*previous.visible_edges, *current.visible_edges, "vtkOriginalCellIds");
+    return glyphCellsChanged(*previous.clipped_solids, *current.clipped_solids, "vtkOriginalCellIds");
 }
 
 void AttriRenderStrategyVector::setGlyphInput(AttributeOperator& op, vtkGlyph3D& glyph)

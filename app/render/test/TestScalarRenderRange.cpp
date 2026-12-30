@@ -126,9 +126,8 @@ TEST_CASE("Mesh cell types compose with scalar ranges using original cell identi
         // 换代清空所有旧单元隐藏 ID，已应用的标量范围仍生效。
         pipeline.loadModelData(MakeMeshDataVtk(mesh));
         const auto reloaded = pipeline.createSnapshot();
-        CHECK(reloaded->hidden_edge_ids.empty());
-        CHECK(reloaded->hidden_face_ids.empty());
-        CHECK(reloaded->hidden_solid_ids.empty());
+        for (int dimension : { 1, 2, 3 })
+            CHECK(pipeline.hiddenCellTypeCounts(dimension).empty());
         REQUIRE(reloaded->scalar_config);
         CHECK(reloaded->scalar_config->display == filtered->scalar_config->display);
         CHECK(reloaded->visible_faces->GetNumberOfCells() == 4);

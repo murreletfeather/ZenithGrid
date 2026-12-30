@@ -2509,10 +2509,10 @@ TEST_CASE("Actual QML expands and collapses object tree subtrees", "[QML][tree]"
 
     ComponentDatas components_a;
     components_a.push_back(make_component(true, true));
-    const Index model_a = model.addModel("subtrees-a", std::move(components_a));
+    const Index model_a = model.addModel("levels-a", std::move(components_a));
     ComponentDatas components_b;
     components_b.push_back(make_component(false, false));
-    const Index model_b = model.addModel("subtrees-b", std::move(components_b));
+    const Index model_b = model.addModel("levels-b", std::move(components_b));
     REQUIRE(tree_model->refresh());
 
     const Index component_a = model.modelById(model_a)->componentIds().front();

@@ -9,7 +9,6 @@
 #include <map>
 #include <span>
 #include <unordered_map>
-#include <utility>
 
 #include "QModelQuery.h"
 #include "SessionQuery.h"
@@ -98,7 +97,7 @@ public:
      * @param component_id 组件 id；组件尚未入树时只保存，结构同步创建后应用
      * @param mesh_visible 网格总开关
      * @param geometry_visible 几何总开关
-     * @note 这是显隐状态唯一写入点；对象树的用户入口只发请求。
+     * @note 此处只同步组件的网格和几何总开关。各维度的隐藏数量由 syncMeshCellVisibility 同步，对象树的用户入口只发请求。
      */
     Q_INVOKABLE void syncComponentVisibility(Index component_id, bool mesh_visible, bool geometry_visible);
     /** @brief 更新由原始单元隐藏 ID 派生的眼睛状态。 */
@@ -195,7 +194,6 @@ private:
     void reconcileAllFromQuery();
     //! @brief 重建渲染回传使用的组件查找缓存；结构对账不依赖该索引。
     void rebuildComponentLookup();
-    /** @brief 定时处理已合并的树刷新请求。 */
     void flushPendingRefresh();
 
     TreeNode* rootNode = nullptr;

@@ -15,8 +15,8 @@ public:
     void refreshInput(AttributeOperator op, const MeshDataSnapshot& previous, const MeshDataSnapshot& current);
 
 private:
-    /** @brief 判断当前向量属性所需的显隐记录或过滤条件是否变化。 */
-    bool glyphInputChanged(AttributeOperator& op, const MeshDataSnapshot& previous, const MeshDataSnapshot& current) const;
+    /** @brief 比较当前向量使用的保留点位图或原始单元 ID。 */
+    bool glyphInputChanged(const MeshDataSnapshot& previous, const MeshDataSnapshot& current) const;
     /** @brief 用当前属性所属域的中心点和向量替换箭头输入。 */
     void setGlyphInput(AttributeOperator& op, vtkGlyph3D& glyph);
     /** @brief 为有效的向量属性安装箭头过滤器与绘制样式。 */

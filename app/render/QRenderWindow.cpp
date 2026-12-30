@@ -778,6 +778,7 @@ void QRenderWindow::applyMeshVisibility(Index component_id, bool visibility)
         pipeline = std::make_unique<MeshPipelineData>();
     if (!visibility && !pipeline->isVisibilityEnabled())
         return;
+    // 整体关闭网格时保留独立边、面、体的隐藏记录，整体显示时清空这些记录并结束隔离。
     pipeline->setVisibility(visibility);
     if (visibility)
         pipeline->restoreElements();
